@@ -1,4 +1,5 @@
 // The panel's "open a PR" bar: what the typed text means, and placeholders that fit the width.
+import { t } from '../shared/i18n.ts'
 import { findPrRef, repoSlug, type RepoRef } from '../shared/keys.ts'
 
 export type LinkState =
@@ -6,7 +7,7 @@ export type LinkState =
   | { kind: 'invalid' }
   | { kind: 'pr'; ref: RepoRef; number: number; label: string }
 
-/** A PR link (or owner/repo#123) anywhere in the text enables "Abrir". */
+/** A PR link (or owner/repo#123) anywhere in the text enables "Open". */
 export function linkState(text: string): LinkState {
   if (!text.trim()) return { kind: 'empty' }
   const found = findPrRef(text)
@@ -15,8 +16,13 @@ export function linkState(text: string): LinkState {
 }
 
 /** Longest first: each input shows the longest one that fits, so a narrow panel never cuts one. */
-export const LINK_PLACEHOLDERS = ['Pegá una URL de PR o owner/repo#123…', 'Pegá una URL de PR…', 'URL de PR…'] as const
-export const SEARCH_PLACEHOLDERS = ['Filtrar por título, autor o #número', 'Filtrar por título o autor', 'Filtrar…'] as const
+export function linkPlaceholders(): string[] {
+  return [t('open.placeholderLong'), t('open.placeholderMid'), t('open.placeholderShort')]
+}
+
+export function searchPlaceholders(): string[] {
+  return [t('search.placeholderLong'), t('search.placeholderMid'), t('search.placeholderShort')]
+}
 
 export function pickPlaceholder(options: readonly string[], available: number, measure: (text: string) => number): string {
   for (const option of options) if (measure(option) <= available) return option

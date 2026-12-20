@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { LINK_PLACEHOLDERS, linkState, pickPlaceholder, SEARCH_PLACEHOLDERS } from './openBar.ts'
+import { setLang, type Lang } from '../shared/i18n.ts'
+import { linkPlaceholders, linkState, pickPlaceholder, searchPlaceholders } from './openBar.ts'
 
 test('the open bar enables "Abrir" only for a PR link or owner/repo#123', () => {
   assert.deepEqual(linkState(''), { kind: 'empty' })
@@ -25,14 +26,23 @@ test('the open bar enables "Abrir" only for a PR link or owner/repo#123', () => 
 
 test('placeholders shrink to the longest one that fits, never past the shortest', () => {
   const perChar = (text: string) => text.length * 7
-  assert.equal(pickPlaceholder(LINK_PLACEHOLDERS, 1000, perChar), LINK_PLACEHOLDERS[0])
-  assert.equal(pickPlaceholder(LINK_PLACEHOLDERS, LINK_PLACEHOLDERS[1].length * 7, perChar), LINK_PLACEHOLDERS[1])
-  assert.equal(pickPlaceholder(LINK_PLACEHOLDERS, 10, perChar), LINK_PLACEHOLDERS[2])
-  assert.equal(pickPlaceholder(SEARCH_PLACEHOLDERS, 150, perChar), 'Filtrar…')
-  assert.equal(pickPlaceholder(SEARCH_PLACEHOLDERS, 190, perChar), 'Filtrar por título o autor')
+  setLang('es')
+  const link = linkPlaceholders()
+  assert.equal(pickPlaceholder(link, 1000, perChar), link[0])
+  assert.equal(pickPlaceholder(link, link[1].length * 7, perChar), link[1])
+  assert.equal(pickPlaceholder(link, 10, perChar), link[2])
+  assert.equal(pickPlaceholder(searchPlaceholders(), 150, perChar), 'Filtrar…')
+  assert.equal(pickPlaceholder(searchPlaceholders(), 190, perChar), 'Filtrar por título o autor')
+  setLang('en')
+  assert.deepEqual(linkPlaceholders(), ['Paste a PR URL or owner/repo#123…', 'Paste a PR URL…', 'PR URL…'])
+  assert.equal(pickPlaceholder(searchPlaceholders(), 190, perChar), 'Filter by title or author')
   assert.equal(pickPlaceholder([], 100, perChar), '')
-  // Longest first, so a wider input never shows a shorter text than a narrower one.
-  for (const list of [LINK_PLACEHOLDERS, SEARCH_PLACEHOLDERS]) {
-    for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].length > list[i].length)
+  // Longest first in both languages, so a wider input never shows a shorter text than a narrower one.
+  for (const language of ['en', 'es'] as Lang[]) {
+    setLang(language)
+    for (const list of [linkPlaceholders(), searchPlaceholders()]) {
+      for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].length > list[i].length, `${language}: ${list[i]}`)
+    }
   }
+  setLang('en')
 })

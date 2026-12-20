@@ -12,6 +12,7 @@ import type {
   ThreadComment
 } from '../protocol.ts'
 import { parsePatch, type DiffHunk, type DiffLine } from '../shared/diff.ts'
+import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { autosize, h, icon } from './dom.ts'
 import { languageFor, renderTokens, tokenizeLines, type Token } from './highlight.ts'
 import {
@@ -115,24 +116,24 @@ export function threadElement(
       }
     },
     thread.isResolved ? icon('refresh', 11) : icon('check', 11),
-    thread.isResolved ? 'Reabrir' : 'Resolver'
+    thread.isResolved ? t('dv.reopen') : t('dv.resolve')
   )
   const first = thread.comments[0]
   const head = h(
     'div',
-    { class: 'thread-head', onClick: () => ui.toggleFold(), title: ui.folded ? 'Mostrar' : 'Ocultar' },
+    { class: 'thread-head', onClick: () => ui.toggleFold(), title: ui.folded ? t('dv.show') : t('dv.hide') },
     icon(ui.folded ? 'chevron-right' : 'chevron-down', 12),
     ui.showPath ? h('span', { class: 'mono ellipsis' }, `${thread.path}${thread.line ? `:${thread.line}` : ''}`) : null,
     ui.folded && first
       ? h('span', { class: 'ellipsis grow muted' }, h('b', null, first.author), ' ', commentPreview(first.body, 120))
-      : h('span', { class: 'grow muted' }, `${count} comentario${count === 1 ? '' : 's'}`),
+      : h('span', { class: 'grow muted' }, tn(count, 'dv.commentsOne', 'dv.commentsOther')),
     thread.isOutdated ? h('span', { class: 'pill tone-pending' }, 'Outdated') : null,
-    thread.isResolved ? h('span', { class: 'pill tone-success' }, icon('check', 10), 'Resuelto') : null,
+    thread.isResolved ? h('span', { class: 'pill tone-success' }, icon('check', 10), t('dv.resolved')) : null,
     resolveBtn
   )
   let replyArea: HTMLElement
   if (ui.replyOpen) {
-    const ta = h('textarea', { class: 'textarea', placeholder: 'Responder… (Markdown)', rows: 3, value: ui.draft }) as HTMLTextAreaElement
+    const ta = h('textarea', { class: 'textarea', placeholder: t('dv.replyPlaceholder'), rows: 3, value: ui.draft }) as HTMLTextAreaElement
     autosize(ta)
     ta.addEventListener('input', () => ui.setDraft(ta.value))
     ta.addEventListener('focus', () => host.noteComposer(ta))
@@ -152,7 +153,7 @@ export function threadElement(
           }
         }
       },
-      'Responder'
+      t('dv.reply')
     )
     ta.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -170,8 +171,8 @@ export function threadElement(
       h(
         'div',
         { class: 'composer-foot' },
-        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), ' para enviar'),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { ui.setReplyOpen(false); ui.onChanged() } }, 'Cancelar'),
+        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), t('dv.toSend')),
+        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { ui.setReplyOpen(false); ui.onChanged() } }, t('common.cancel')),
         send
       )
     )
@@ -180,7 +181,7 @@ export function threadElement(
     replyArea = h(
       'div',
       { class: 'reply-box' },
-      h('button', { class: 'reply-fake', onClick: () => { ui.setReplyOpen(true); ui.onChanged() } }, 'Responder…')
+      h('button', { class: 'reply-fake', onClick: () => { ui.setReplyOpen(true); ui.onChanged() } }, t('dv.replyFake'))
     )
   }
   return h(
@@ -278,17 +279,17 @@ export class FileDiff {
         h(
           'div',
           { class: 'outdated' },
-          h('div', { class: 'outdated-title' }, icon('comment', 11), `Comentarios fuera del diff actual (${outdated.length})`),
+          h('div', { class: 'outdated-title' }, icon('comment', 11), t('dv.outdatedTitle', { n: outdated.length })),
           outdated.map((t) => this.thread(t, true))
         )
       )
     }
     if (file.binary) {
-      this.el.appendChild(h('div', { class: 'file-note' }, 'Archivo binario: no se muestra el diff.'))
+      this.el.appendChild(h('div', { class: 'file-note' }, t('dv.binary')))
       return
     }
     if (this.hunks.length === 0) {
-      this.el.appendChild(h('div', { class: 'file-note' }, file.status === 'renamed' ? 'Archivo renombrado sin cambios.' : 'Sin cambios de contenido.'))
+      this.el.appendChild(h('div', { class: 'file-note' }, file.status === 'renamed' ? t('dv.renamedOnly') : t('dv.noContentChanges')))
       return
     }
     if (!this.forceLoad && this.lineCount > LARGE_DIFF_LINES) {
@@ -296,8 +297,8 @@ export class FileDiff {
         h(
           'div',
           { class: 'file-note' },
-          h('div', null, `Diff grande (${this.lineCount.toLocaleString('es')} líneas).`),
-          h('button', { class: 'btn btn-sm', style: 'margin-top:8px', onClick: () => { this.forceLoad = true; this.render() } }, 'Cargar diff')
+          h('div', null, t('dv.large', { n: this.lineCount.toLocaleString(dateLocale()) })),
+          h('button', { class: 'btn btn-sm', style: 'margin-top:8px', onClick: () => { this.forceLoad = true; this.render() } }, t('dv.loadDiff'))
         )
       )
       return
@@ -309,7 +310,7 @@ export class FileDiff {
     table.classList.toggle('nowrap', !this.host.wrap())
     this.el.appendChild(h('div', { class: 'diff-wrap' }, table))
     if (file.truncated) {
-      this.el.appendChild(h('div', { class: 'file-note' }, 'El diff de este archivo es demasiado grande y se cortó. Abrilo en GitHub para verlo entero.'))
+      this.el.appendChild(h('div', { class: 'file-note' }, t('dv.truncated')))
     }
     this.paintSelection()
     if (this.form?.focus) {
@@ -329,11 +330,11 @@ export class FileDiff {
     const td = h('td', { class: `code ${cls}`, 'data-ti': ti })
     const text = h('span', { class: 'tx', html: this.codeHtml(line) || ' ' })
     td.append(text)
-    if (line.noNewline) td.append(h('span', { class: 'eol', title: 'Sin salto de línea al final del archivo' }, '⏎̸'))
+    if (line.noNewline) td.append(h('span', { class: 'eol', title: t('dv.noNewline') }, '⏎̸'))
     if (commentable && !this.host.readOnly()) {
-      td.append(h('button', { class: 'lb plus', 'data-act': 'comment', 'data-ti': ti, title: 'Comentar (arrastrá o Shift+clic para un rango)', 'aria-label': 'Comentar' }, icon('plus', 12)))
+      td.append(h('button', { class: 'lb plus', 'data-act': 'comment', 'data-ti': ti, title: t('dv.commentLineTitle'), 'aria-label': t('dv.comment') }, icon('plus', 12)))
     }
-    td.append(h('button', { class: 'lb ask', 'data-act': 'ask', 'data-ti': ti, title: 'Preguntar al agente sobre esta línea', 'aria-label': 'Preguntar al agente' }, icon('agent', 12)))
+    td.append(h('button', { class: 'lb ask', 'data-act': 'ask', 'data-ti': ti, title: t('dv.askLineTitle'), 'aria-label': t('diff.askAgent') }, icon('agent', 12)))
     return td
   }
 
@@ -349,7 +350,7 @@ export class FileDiff {
     const section = hunk?.section ?? ''
     if (hidden === 0 && !(k < this.hunks.length && section)) return null
     const canExpand = hidden > 0 && this.file.status !== 'added' && this.file.status !== 'deleted'
-    const label = hidden > 0 ? `${hidden} línea${hidden === 1 ? '' : 's'} sin cambios` : ''
+    const label = hidden > 0 ? tn(hidden, 'dv.hiddenOne', 'dv.hiddenOther') : ''
     const ic = k === 0 ? 'arrow-up' : k === this.hunks.length ? 'arrow-down' : 'unfold'
     const loading = this.loadingGap === k
     return h(
@@ -359,7 +360,7 @@ export class FileDiff {
         'td',
         { class: 'gap-gutter', colspan: span === 3 ? 2 : 1 },
         canExpand
-          ? h('button', { class: 'gap-btn', 'data-act': 'expand', 'data-gap': k, title: 'Mostrar líneas sin cambios', 'aria-label': 'Mostrar líneas sin cambios' }, icon(ic, 12))
+          ? h('button', { class: 'gap-btn', 'data-act': 'expand', 'data-gap': k, title: t('dv.showUnchanged'), 'aria-label': t('dv.showUnchanged') }, icon(ic, 12))
           : null
       ),
       h(
@@ -378,7 +379,7 @@ export class FileDiff {
               )
             : h('span'),
           hunk && k < this.hunks.length
-            ? h('span', { class: 'gap-actions' }, h('button', { class: 'btn btn-xs btn-ghost', 'data-act': 'ask-hunk', 'data-h': k, title: 'Preguntar al agente sobre este bloque' }, icon('agent', 11), 'Preguntar'))
+            ? h('span', { class: 'gap-actions' }, h('button', { class: 'btn btn-xs btn-ghost', 'data-act': 'ask-hunk', 'data-h': k, title: t('dv.askHunkTitle') }, icon('agent', 11), t('dv.ask')))
             : h('span')
         )
       )
@@ -613,12 +614,12 @@ export class FileDiff {
       h(
         'div',
         { class: 'pending-head' },
-        h('span', { class: 'pill tone-pending' }, 'Pendiente'),
+        h('span', { class: 'pill tone-pending' }, t('dv.pending')),
         h('span', { class: 'xs muted mono' }, rangeLabel(p)),
         h('span', { class: 'grow' }),
-        h('button', { class: 'icon-btn sm', title: 'Quitar de la review', 'aria-label': 'Quitar de la review', onClick: () => this.host.removePending(p.id) }, icon('trash', 12))
+        h('button', { class: 'icon-btn sm', title: t('dv.removeFromReview'), 'aria-label': t('dv.removeFromReview'), onClick: () => this.host.removePending(p.id) }, icon('trash', 12))
       ),
-      this.host.renderComment({ id: p.id, databaseId: null, author: 'vos', body: p.body, createdAt: new Date(p.createdAt).toISOString() }, { path: this.file.path, base: this.baseFor(p) })
+      this.host.renderComment({ id: p.id, databaseId: null, author: t('common.you'), body: p.body, createdAt: new Date(p.createdAt).toISOString() }, { path: this.file.path, base: this.baseFor(p) })
     )
   }
 
@@ -663,7 +664,7 @@ export class FileDiff {
     const ta = h('textarea', {
       class: 'textarea',
       rows: 3,
-      placeholder: 'Dejá un comentario… (Markdown)',
+      placeholder: t('dv.commentPlaceholder'),
       value: f.draft
     }) as HTMLTextAreaElement
     autosize(ta)
@@ -684,7 +685,7 @@ export class FileDiff {
           this.host.addPending(c)
         }
       },
-      'Agregar a la review'
+      t('dv.addToReview')
     )
     const now = h(
       'button',
@@ -706,7 +707,7 @@ export class FileDiff {
           }
         }
       },
-      'Comentar ahora'
+      t('dv.commentNow')
     )
     ta.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -724,7 +725,7 @@ export class FileDiff {
       {
         class: 'btn btn-xs btn-ghost',
         disabled: !sugg,
-        title: sugg ? 'Insertar un bloque ```suggestion con estas líneas' : 'Solo se pueden sugerir cambios sobre líneas nuevas (lado derecho)',
+        title: sugg ? t('dv.suggestTitle') : t('dv.suggestDisabled'),
         onClick: () => {
           if (!sugg) return
           const block = suggestionBlock(codeFor(this.hunks, 'RIGHT', sugg.start, sugg.end))
@@ -740,13 +741,13 @@ export class FileDiff {
         }
       },
       icon('diff', 12),
-      'Sugerir cambio'
+      t('dv.suggest')
     )
     const askBtn = h(
       'button',
       {
         class: 'btn btn-xs btn-ghost',
-        title: 'Preguntar al agente sobre estas líneas',
+        title: t('dv.askLinesTitle'),
         onClick: () => {
           const lo = this.findTarget(f.range.startSide ?? f.range.side, f.range.startLine ?? f.range.line)
           const hi = this.findTarget(f.range.side, f.range.line)
@@ -755,7 +756,7 @@ export class FileDiff {
         }
       },
       icon('agent', 12),
-      'Preguntar al agente'
+      t('diff.askAgent')
     )
     return h(
       'div',
@@ -763,7 +764,7 @@ export class FileDiff {
       h(
         'div',
         { class: 'iform-head' },
-        h('span', null, isRange(f.range) ? 'Comentar líneas ' : 'Comentar línea ', h('b', { class: 'mono' }, rangeLabel(f.range))),
+        h('span', null, isRange(f.range) ? t('dv.commentLines') : t('dv.commentLine'), h('b', { class: 'mono' }, rangeLabel(f.range))),
         h('span', { class: 'grow' }),
         suggestBtn,
         askBtn
@@ -772,8 +773,8 @@ export class FileDiff {
       h(
         'div',
         { class: 'composer-foot' },
-        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), ' agrega a la review · ', h('span', { class: 'kbd' }, 'Esc'), ' cancela'),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.form = null; this.render() } }, 'Cancelar'),
+        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), t('dv.addsToReview'), h('span', { class: 'kbd' }, 'Esc'), t('dv.cancels')),
+        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.form = null; this.render() } }, t('common.cancel')),
         now,
         add
       )

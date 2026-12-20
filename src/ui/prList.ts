@@ -3,8 +3,9 @@
 import type { PrSummary, RepoContext, RepoOption } from '../protocol.ts'
 import { findPrRef, parseRepoSlug, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
+import { dateLocale, t } from '../shared/i18n.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
-import { LINK_PLACEHOLDERS, linkState, pickPlaceholder, SEARCH_PLACEHOLDERS } from './openBar.ts'
+import { linkPlaceholders, linkState, pickPlaceholder, searchPlaceholders } from './openBar.ts'
 import { checksBadge, PrView, reviewBadge } from './prView.ts'
 
 type Filter = 'open' | 'draft' | 'closed'
@@ -138,9 +139,9 @@ export class PanelApp {
     try {
       const out = await request('pr.openEditor', { repo, number, prefer: 'repo' })
       if (out.opened) return
-      toast(`${out.reason ?? 'No se pudo abrir la pestaña.'} Lo abro acá.`, 'info')
+      toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
     } catch (error) {
-      toast(`No se pudo abrir la pestaña (${errorText(error)}). Lo abro acá.`, 'info')
+      toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
     }
     this.showInline(repo, number)
   }
@@ -162,9 +163,9 @@ export class PanelApp {
       const out = await request('clipboard.prRef', undefined, { timeoutMs: 15_000 })
       const ref = out.pr ? parseRepoSlug(out.pr.repo) : null
       if (out.pr && ref) found = { ref, number: out.pr.number }
-      else toast(out.reason ?? 'No hay un link de PR en el portapapeles.', 'error')
+      else toast(out.reason ?? t('open.noClipboardLink'), 'error')
     } catch (error) {
-      toast(`No se pudo leer el portapapeles: ${errorText(error)}`, 'error')
+      toast(t('open.clipboardError', { error: errorText(error) }), 'error')
     } finally {
       showBusy(false)
     }
@@ -249,7 +250,7 @@ export class PanelApp {
   private setRepo(slug: string, follow: boolean): void {
     const ref = parseRepoSlug(slug)
     if (!ref) {
-      toast(`“${slug}” no es un repo válido. Usá owner/repo.`, 'error')
+      toast(t('panel.invalidRepo', { slug }), 'error')
       return
     }
     const clean = repoSlug(ref)
@@ -279,9 +280,9 @@ export class PanelApp {
       try {
         const out = await request('pr.openEditor', { repo, number, ...(title ? { title } : {}), ...(url ? { url } : {}) })
         if (out.opened) return
-        toast(`${out.reason ?? 'No se pudo abrir la pestaña.'} Lo abro acá.`, 'info')
+        toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
       } catch (error) {
-        toast(`No se pudo abrir la pestaña (${errorText(error)}). Lo abro acá.`, 'info')
+        toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
       }
     }
     this.showInline(repo, number)
@@ -302,7 +303,7 @@ export class PanelApp {
       onOpenInTab: () => {
         void request('pr.openEditor', { repo, number })
           .then((out) => {
-            if (!out.opened) toast(out.reason ?? 'No se pudo abrir la pestaña.', 'error')
+            if (!out.opened) toast(out.reason ?? t('panel.tabFailed'), 'error')
           })
           .catch((error) => toast(errorText(error), 'error'))
       }
@@ -337,26 +338,26 @@ export class PanelApp {
     const input = h('input', {
       class: 'input',
       value: this.linkText,
-      'aria-label': 'URL de un PR de GitHub u owner/repo#123',
+      'aria-label': t('open.aria'),
       spellcheck: 'false',
       autocomplete: 'off',
       'data-focus-key': 'link'
     }) as HTMLInputElement
-    const openBtn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Abrir') as HTMLButtonElement
+    const openBtn = h('button', { class: 'btn btn-primary', type: 'button' }, t('open.button')) as HTMLButtonElement
     const clipBtn = h(
       'button',
-      { class: 'icon-btn', type: 'button', title: 'Abrir PR del portapapeles', 'aria-label': 'Abrir PR del portapapeles', 'data-clip': true, disabled: this.clipBusy },
+      { class: 'icon-btn', type: 'button', title: t('open.clipboard'), 'aria-label': t('open.clipboard'), 'data-clip': true, disabled: this.clipBusy },
       this.clipBusy ? h('span', { class: 'spinner' }) : icon('clipboard', 15)
     ) as HTMLButtonElement
     const sync = () => {
       const state = linkState(this.linkText)
       openBtn.disabled = state.kind !== 'pr'
-      openBtn.title = state.kind === 'pr' ? `Abrir ${state.label} en PR Review` : 'Pegá la URL de un PR de GitHub u owner/repo#123'
+      openBtn.title = state.kind === 'pr' ? t('open.buttonTitle', { label: state.label }) : t('open.buttonHint')
     }
     const submit = () => {
       const state = linkState(this.linkText)
       if (state.kind === 'pr') void this.openLink(state.ref, state.number)
-      else if (state.kind === 'invalid') toast('No encuentro un link de PR. Usá https://github.com/owner/repo/pull/123 u owner/repo#123.', 'error')
+      else if (state.kind === 'invalid') toast(t('open.invalid'), 'error')
     }
     input.addEventListener('input', () => {
       this.linkText = input.value
@@ -375,14 +376,14 @@ export class PanelApp {
     openBtn.addEventListener('click', submit)
     clipBtn.addEventListener('click', () => void this.openFromClipboard())
     sync()
-    this.fit(input, LINK_PLACEHOLDERS)
+    this.fit(input, linkPlaceholders())
     return h('div', { class: 'open-bar' }, h('div', { class: 'field' }, icon('link', 14), input), clipBtn, openBtn)
   }
 
   private repoSelect(): HTMLElement {
     const ctx = this.ctx
     const current = this.prefs.repo
-    const select = h('select', { class: 'select grow', 'aria-label': 'Repositorio', title: current ?? '' }) as HTMLSelectElement
+    const select = h('select', { class: 'select grow', 'aria-label': t('panel.repository'), title: current ?? '' }) as HTMLSelectElement
     const group = (label: string, options: RepoOption[]) => {
       if (options.length === 0) return
       const g = h('optgroup', { label })
@@ -395,10 +396,10 @@ export class PanelApp {
     if (current && !options.some((o) => o.slug.toLowerCase() === current.toLowerCase())) {
       select.appendChild(h('option', { value: current }, current))
     }
-    group('Workspace activo', options.filter((o) => o.source === 'workspace'))
-    group('Proyectos de Orca', options.filter((o) => o.source === 'project'))
-    group('Recientes', options.filter((o) => o.source === 'recent'))
-    select.appendChild(h('option', { value: '__custom__' }, 'Otro repo… (owner/repo)'))
+    group(t('panel.groupWorkspace'), options.filter((o) => o.source === 'workspace'))
+    group(t('panel.groupProjects'), options.filter((o) => o.source === 'project'))
+    group(t('panel.groupRecent'), options.filter((o) => o.source === 'recent'))
+    select.appendChild(h('option', { value: '__custom__' }, t('panel.otherRepo')))
     if (current) select.value = options.find((o) => o.slug.toLowerCase() === current.toLowerCase())?.slug ?? current
     if (!current) select.value = '__custom__'
     select.addEventListener('change', () => {
@@ -421,8 +422,8 @@ export class PanelApp {
     const following = this.prefs.follow && Boolean(ctx?.current)
     const custom = h('input', {
       class: 'input',
-      placeholder: 'owner/repo o URL de un PR',
-      'aria-label': 'Repo u URL de PR',
+      placeholder: t('panel.customPlaceholder'),
+      'aria-label': t('panel.customAria'),
       spellcheck: 'false'
     }) as HTMLInputElement
     const go = () => {
@@ -445,11 +446,11 @@ export class PanelApp {
     const searchInput = h('input', {
       class: 'input',
       value: this.search,
-      'aria-label': 'Filtrar la lista por título, autor o #número',
+      'aria-label': t('panel.searchAria'),
       type: 'search',
       'data-focus-key': 'search'
     }) as HTMLInputElement
-    this.fit(searchInput, SEARCH_PLACEHOLDERS)
+    this.fit(searchInput, searchPlaceholders())
     searchInput.addEventListener('input', () => {
       this.search = searchInput.value
       this.renderList()
@@ -489,7 +490,7 @@ export class PanelApp {
         'div',
         { class: 'list-title' },
         icon('pr', 15),
-        h('span', { class: 'list-title-text' }, 'Pull requests'),
+        h('span', { class: 'list-title-text' }, t('panel.title')),
         h('span', { class: 'grow' }),
         ctx?.current
           ? h(
@@ -497,7 +498,7 @@ export class PanelApp {
               {
                 class: `follow${following ? ' on' : ''}`,
                 style: 'border:0;background:none;cursor:pointer',
-                title: following ? 'El repo sigue al workspace activo. Clic para fijar el actual.' : `Seguir al workspace activo (${ctx.current.slug})`,
+                title: following ? t('panel.followingTitle') : t('panel.followTitle', { slug: ctx.current.slug }),
                 onClick: () => {
                   if (following) {
                     this.prefs.follow = false
@@ -507,20 +508,22 @@ export class PanelApp {
                 }
               },
               icon('pin', 11),
-              h('span', { class: 'ellipsis' }, following ? 'Siguiendo workspace' : 'Seguir workspace')
+              // Narrow panels get the short label (the tooltip still explains it).
+              h('span', { class: 'ellipsis follow-long' }, following ? t('panel.following') : t('panel.follow')),
+              h('span', { class: 'ellipsis follow-short' }, following ? t('panel.followingShort') : t('panel.followShort'))
             )
           : null
       ),
       this.openBar(),
-      h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: 'Refrescar', 'aria-label': 'Refrescar', onClick: () => void this.loadContext(true) }, icon('refresh', 14)), this.themeBtn),
+      h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.loadContext(true) }, icon('refresh', 14)), this.themeBtn),
       this.customOpen || !this.prefs.repo
-        ? h('div', { class: 'row' }, custom, h('button', { class: 'btn btn-sm', onClick: go }, 'Ir'))
+        ? h('div', { class: 'row' }, custom, h('button', { class: 'btn btn-sm', onClick: go }, t('panel.go')))
         : null,
       // The search wraps onto its own full-width line when the panel is too narrow for both.
       h(
         'div',
         { class: 'list-filters' },
-        h('div', { class: 'seg' }, seg('open', 'Abiertos'), seg('draft', 'Drafts'), seg('closed', 'Cerrados')),
+        h('div', { class: 'seg' }, seg('open', t('panel.filterOpen')), seg('draft', t('panel.filterDrafts')), seg('closed', t('panel.filterClosed'))),
         h('div', { class: 'field' }, icon('search', 13), searchInput)
       )
     )
@@ -532,9 +535,9 @@ export class PanelApp {
     const actions = h(
       'div',
       { class: 'pr-actions' },
-      h('button', { class: 'icon-btn', title: 'Abrir en una pestaña', 'aria-label': 'Abrir en una pestaña', onClick: (e: Event) => { e.stopPropagation(); this.prefs.openIn = 'tab'; void this.openPr(pr.number, pr.title, pr.url) } }, icon('tab', 14)),
-      h('button', { class: 'icon-btn', title: 'Ver en este panel', 'aria-label': 'Ver en este panel', onClick: (e: Event) => { e.stopPropagation(); void this.openPr(pr.number, pr.title, pr.url, true) } }, icon('panel-right', 14)),
-      h('button', { class: 'icon-btn', title: 'Abrir en GitHub', 'aria-label': 'Abrir en GitHub', onClick: (e: Event) => { e.stopPropagation(); void openExternal(pr.url) } }, icon('external', 14))
+      h('button', { class: 'icon-btn', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: (e: Event) => { e.stopPropagation(); this.prefs.openIn = 'tab'; void this.openPr(pr.number, pr.title, pr.url) } }, icon('tab', 14)),
+      h('button', { class: 'icon-btn', title: t('panel.showHere'), 'aria-label': t('panel.showHere'), onClick: (e: Event) => { e.stopPropagation(); void this.openPr(pr.number, pr.title, pr.url, true) } }, icon('panel-right', 14)),
+      h('button', { class: 'icon-btn', title: t('common.openOnGitHub'), 'aria-label': t('common.openOnGitHub'), onClick: (e: Event) => { e.stopPropagation(); void openExternal(pr.url) } }, icon('external', 14))
     )
     const row = h(
       'div',
@@ -558,13 +561,13 @@ export class PanelApp {
           { class: 'pr-meta' },
           h('span', null, `#${pr.number}`),
           h('span', null, pr.author),
-          h('span', { title: new Date(pr.updatedAt).toLocaleString('es') }, relTime(pr.updatedAt)),
+          h('span', { title: new Date(pr.updatedAt).toLocaleString(dateLocale()) }, relTime(pr.updatedAt)),
           h('span', { class: 'branch', title: `${pr.headRefName} → ${pr.baseRefName}` }, pr.headRefName)
         ),
         h(
           'div',
           { class: 'pr-badges' },
-          pr.isDraft && pr.state === 'OPEN' ? h('span', { class: 'badge' }, 'Draft') : null,
+          pr.isDraft && pr.state === 'OPEN' ? h('span', { class: 'badge' }, t('common.draft')) : null,
           checksBadge(pr.checks),
           reviewBadge(pr.reviewDecision),
           h('span', { class: 'badge', style: 'gap:5px' }, h('span', { class: 'adds' }, `+${pr.additions}`), h('span', { class: 'dels' }, `−${pr.deletions}`))
@@ -584,15 +587,15 @@ export class PanelApp {
         h(
           'div',
           { class: 'error-box' },
-          h('b', null, 'GitHub CLI no disponible. '),
+          h('b', null, t('panel.ghMissing')),
           ctx.ghError,
-          h('div', { class: 'small', style: 'margin-top:6px' }, 'Instalá gh y corré “gh auth login”, o configurá su ruta en Settings → Plugins → PR Review.')
+          h('div', { class: 'small', style: 'margin-top:6px' }, t('panel.ghMissingHelp'))
         )
       )
       return
     }
     if (!this.prefs.repo) {
-      body.replaceChildren(h('div', { class: 'empty' }, icon('branch', 22), h('div', null, 'Abrí un workspace de un repo de GitHub, elegí un repo arriba o pegá la URL de un PR.')))
+      body.replaceChildren(h('div', { class: 'empty' }, icon('branch', 22), h('div', null, t('panel.noRepo'))))
       return
     }
     if (this.loading && this.prs.length === 0) {
@@ -602,7 +605,7 @@ export class PanelApp {
       return
     }
     if (this.error) {
-      body.replaceChildren(h('div', { class: 'error-box' }, this.error), h('div', { style: 'padding:0 12px' }, h('button', { class: 'btn btn-sm', onClick: () => void this.loadPrs() }, icon('refresh', 13), 'Reintentar')))
+      body.replaceChildren(h('div', { class: 'error-box' }, this.error), h('div', { style: 'padding:0 12px' }, h('button', { class: 'btn btn-sm', onClick: () => void this.loadPrs() }, icon('refresh', 13), t('common.retry'))))
       return
     }
     const shown = filterPrs(this.prs, this.prefs.filter, this.search)
@@ -614,15 +617,16 @@ export class PanelApp {
           'div',
           { class: 'pr-row', onClick: () => void this.openPr(n) },
           icon('search', 16, 'state-icon muted'),
-          h('div', { class: 'grow' }, h('div', { class: 'pr-title' }, `Abrir PR #${n}`), h('div', { class: 'pr-meta' }, this.prefs.repo))
+          h('div', { class: 'grow' }, h('div', { class: 'pr-title' }, t('panel.openNumber', { n })), h('div', { class: 'pr-meta' }, this.prefs.repo))
         )
       )
     }
     if (items.length === 0) {
-      const what = this.prefs.filter === 'draft' ? 'drafts abiertos' : this.prefs.filter === 'closed' ? 'PRs cerrados' : 'PRs abiertos'
-      items.push(h('div', { class: 'empty' }, icon('pr', 22), h('div', null, this.search ? 'Ningún PR coincide con la búsqueda.' : `No hay ${what} en ${this.prefs.repo}.`)))
+      const repo = this.prefs.repo
+      const empty = this.prefs.filter === 'draft' ? t('panel.emptyDrafts', { repo }) : this.prefs.filter === 'closed' ? t('panel.emptyClosed', { repo }) : t('panel.emptyOpen', { repo })
+      items.push(h('div', { class: 'empty' }, icon('pr', 22), h('div', null, this.search ? t('panel.noMatch') : empty)))
     }
-    if (this.loading) items.unshift(h('div', { class: 'activity', style: 'padding:6px 10px' }, h('span', { class: 'spinner' }), 'Actualizando…'))
+    if (this.loading) items.unshift(h('div', { class: 'activity', style: 'padding:6px 10px' }, h('span', { class: 'spinner' }), t('panel.updating')))
     body.replaceChildren(...items)
   }
 
@@ -644,10 +648,10 @@ export class PanelApp {
     return h(
       'div',
       { class: 'list-foot' },
-      h('span', null, 'Abrir en'),
-      h('div', { class: 'seg' }, seg('tab', 'Pestaña', 'Abre el PR en una pestaña principal de Orca'), seg('inline', 'Panel', 'Abre el PR en este panel')),
+      h('span', null, t('panel.openIn')),
+      h('div', { class: 'seg' }, seg('tab', t('panel.openInTabSeg'), t('panel.openInTabSegTitle')), seg('inline', t('panel.openInPanelSeg'), t('panel.openInPanelSegTitle'))),
       h('span', { class: 'grow' }),
-      this.ctx?.viewer ? h('span', { class: 'ellipsis', title: 'Cuenta de gh' }, `@${this.ctx.viewer}`) : null
+      this.ctx?.viewer ? h('span', { class: 'ellipsis', title: t('panel.ghAccount') }, `@${this.ctx.viewer}`) : null
     )
   }
 }

@@ -2,6 +2,7 @@
 // Devin, see agents.ts), history in orca.storage, streaming to frames with coalesced posts.
 import { randomUUID } from 'node:crypto'
 import { attachmentLabel } from '../shared/attach.ts'
+import { t } from '../shared/i18n.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
   AgentChoice,
@@ -27,7 +28,7 @@ const BODY_BUDGET = 8_000
 const DIFF_BUDGET = 60_000
 const FILE_BUDGET = 10_000
 
-function truncate(text: string, max: number, note = '…(truncado)'): string {
+function truncate(text: string, max: number, note = '…(truncated)'): string {
   return text.length > max ? `${text.slice(0, max)}\n${note}` : text
 }
 
@@ -196,14 +197,16 @@ export function buildPrompt(options: {
   return parts.join('\n').trim()
 }
 
-const CANCELLED_TEXT = '_(cancelado)_'
+/** What an answer cancelled before any text says, in either language (histories keep the one it
+ *  was saved in). */
+const CANCELLED_TEXTS = new Set(['_(cancelled)_', '_(cancelado)_'])
 const RECAP_BUDGET = 24_000
 const RECAP_MESSAGE_CHARS = 3_000
 
 /** The chat so far, newest kept first within a budget, for an agent that did not see it: after
  *  switching agents, when a session was lost, and on every turn of an agent without sessions. */
 export function conversationRecap(messages: ChatMessage[], budget = RECAP_BUDGET): string {
-  const usable = messages.filter((m) => m.text.trim() && m.text !== CANCELLED_TEXT)
+  const usable = messages.filter((m) => m.text.trim() && !CANCELLED_TEXTS.has(m.text))
   const kept: string[] = []
   let used = 0
   let i = usable.length - 1
@@ -430,7 +433,7 @@ export class ChatManager {
     choice?: AgentChoice | null
   ): Promise<{ runId: string; message: ChatMessage; by: AgentStamp }> {
     if (this.isRunning(key)) {
-      throw Object.assign(new Error('Ya hay una respuesta en curso para este PR.'), { code: 'conflict' })
+      throw Object.assign(new Error(t('w.chatBusy')), { code: 'conflict' })
     }
     const agent: AgentId = choice?.agent ?? 'claude'
     const spec = AGENTS[agent]
@@ -515,7 +518,7 @@ export class ChatManager {
       try {
         child = this.deps.spawn(bin, plan.args, { cwd: context.cwd ?? context.fallbackCwd })
       } catch (error) {
-        void this.finish(run, history, 'error', `No se pudo iniciar ${spec.label}: ${(error as Error).message}`, null)
+        void this.finish(run, history, 'error', t('w.chatStartFailed', { agent: spec.label, error: (error as Error).message }), null)
         return
       }
       run.child = child
@@ -533,7 +536,7 @@ export class ChatManager {
             this.schedule(run)
           } else if (event.kind === 'result') {
             if (event.sessionId) run.sessionId = event.sessionId
-            if (event.isError) run.resultError = event.text || 'El agente terminó con un error.'
+            if (event.isError) run.resultError = event.text || t('w.agentError')
             else if (!run.text && event.text) {
               run.text = event.text
               run.pending += event.text
@@ -575,7 +578,7 @@ export class ChatManager {
             return
           }
         }
-        const detail = () => run.resultError ?? (lastLines(run.stderr) || `${spec.bin} salió con código ${code}`)
+        const detail = () => run.resultError ?? (lastLines(run.stderr) || t('w.exitCode', { bin: spec.bin, code: String(code) }))
         if (failed && !run.text) {
           void this.finish(run, history, 'error', detail(), null)
           return
@@ -589,7 +592,7 @@ export class ChatManager {
     run.deadline = unref(
       setTimeout(() => {
         if (!run.finished) {
-          run.resultError = 'Se agotó el tiempo de respuesta (15 min).'
+          run.resultError = t('w.timeout')
           this.cancel(run.runId)
         }
       }, RUN_TIMEOUT_MS)
@@ -616,7 +619,7 @@ export class ChatManager {
       message = {
         id: randomUUID(),
         role: 'assistant',
-        text: run.text.trimEnd() || (status === 'cancelled' ? CANCELLED_TEXT : ''),
+        text: run.text.trimEnd() || (status === 'cancelled' ? t('w.cancelledText') : ''),
         ts: Date.now(),
         status,
         by: stampWithReported(run.by, run.reportedModel)
@@ -636,7 +639,7 @@ export class ChatManager {
       this.deps.orca.panels.post('chat.error', {
         runId: run.runId,
         key: run.key,
-        error: error ?? 'Error desconocido',
+        error: error ?? t('w.unknownError'),
         message
       })
     } else if (message) {

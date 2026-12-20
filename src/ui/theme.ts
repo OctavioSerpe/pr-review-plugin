@@ -1,5 +1,6 @@
 // Theme preference for the panel and the editor. `auto` follows Orca's light/dark; `light` and
 // `dark` force a scheme in this plugin only. Pure (tests): the DOM side lives in bridge.ts.
+import { t } from '../shared/i18n.ts'
 
 export type Scheme = 'light' | 'dark'
 export type ThemePref = 'auto' | Scheme
@@ -30,16 +31,14 @@ export function isForced(pref: ThemePref, orca: Scheme): boolean {
   return resolveScheme(pref, orca) !== orca
 }
 
-const NAME: Record<ThemePref, string> = { auto: 'Automático', light: 'Claro', dark: 'Oscuro' }
-
 export function themeName(pref: ThemePref): string {
-  return NAME[pref]
+  return t(pref === 'auto' ? 'theme.auto' : pref === 'light' ? 'theme.light' : 'theme.dark')
 }
 
 /** Tooltip for the toggle: what it shows now and what the next click picks. */
 export function themeTitle(pref: ThemePref, orca: Scheme): string {
-  const now = pref === 'auto' ? `Automático (como Orca: ${orca === 'dark' ? 'oscuro' : 'claro'})` : NAME[pref]
-  return `Tema: ${now}. Clic: ${NAME[nextThemePref(pref)]}`
+  const now = pref === 'auto' ? t('theme.autoNow', { scheme: t(orca === 'dark' ? 'theme.schemeDark' : 'theme.schemeLight') }) : themeName(pref)
+  return t('theme.title', { now, next: themeName(nextThemePref(pref)) })
 }
 
 /** Icon for the toggle: a half-filled circle for Auto, sun for Light, moon for Dark. */

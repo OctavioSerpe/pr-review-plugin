@@ -7,6 +7,8 @@
 //   agy     `--output-format stream-json` (init, step_update with text_delta, result)
 //   devin   `-p`: plain text on stdout
 
+import { t } from '../shared/i18n.ts'
+
 export type StreamEvent =
   | { kind: 'session'; sessionId: string }
   | { kind: 'model'; model: string }
@@ -39,21 +41,21 @@ export function activityLabel(name: string, input: unknown): string {
   const s = (key: string) => str(args[key])
   switch (name) {
     case 'Read':
-      return `Leyendo ${basename(s('file_path')) || 'archivo'}`
+      return t('st.reading', { file: basename(s('file_path')) || t('st.file') })
     case 'Grep':
-      return `Buscando “${clip(s('pattern'), 40)}”`
+      return t('st.searching', { q: clip(s('pattern'), 40) })
     case 'Glob':
-      return `Buscando archivos ${clip(s('pattern'), 40)}`
+      return t('st.findingFiles', { q: clip(s('pattern'), 40) })
     case 'Bash':
-      return `Ejecutando ${clip(s('command'), 60)}`
+      return t('st.running', { cmd: clip(s('command'), 60) })
     case 'WebFetch':
     case 'WebSearch':
-      return `Consultando ${clip(s('url') || s('query'), 50)}`
+      return t('st.lookingUp', { q: clip(s('url') || s('query'), 50) })
     case 'Task':
     case 'Agent':
-      return `Subagente: ${clip(s('description'), 50)}`
+      return t('st.subagent', { task: clip(s('description'), 50) })
     default:
-      return `Usando ${name}`
+      return t('st.using', { tool: name })
   }
 }
 
@@ -221,11 +223,11 @@ export function createCodexParser(): StreamParser {
         return
       }
       if (type !== 'item.started') return
-      if (itemType === 'command_execution') out.push({ kind: 'activity', label: `Ejecutando ${clip(unwrapShell(str(item.command)), 60)}` })
-      else if (itemType === 'reasoning') out.push({ kind: 'activity', label: 'Pensando…' })
-      else if (itemType === 'web_search') out.push({ kind: 'activity', label: `Buscando en la web${str(item.query) ? ` “${clip(str(item.query), 40)}”` : ''}` })
-      else if (itemType === 'file_change') out.push({ kind: 'activity', label: 'Revisando cambios de archivos' })
-      else if (itemType === 'mcp_tool_call') out.push({ kind: 'activity', label: `Usando ${str(item.tool) || str(item.server) || 'una herramienta'}` })
+      if (itemType === 'command_execution') out.push({ kind: 'activity', label: t('st.running', { cmd: clip(unwrapShell(str(item.command)), 60) }) })
+      else if (itemType === 'reasoning') out.push({ kind: 'activity', label: t('st.thinking') })
+      else if (itemType === 'web_search') out.push({ kind: 'activity', label: str(item.query) ? t('st.searching', { q: clip(str(item.query), 40) }) : t('st.webSearch') })
+      else if (itemType === 'file_change') out.push({ kind: 'activity', label: t('st.reviewingChanges') })
+      else if (itemType === 'mcp_tool_call') out.push({ kind: 'activity', label: t('st.using', { tool: str(item.tool) || str(item.server) || t('st.aTool') }) })
       return
     }
     if (type === 'error' && typeof obj.message === 'string') {
@@ -234,7 +236,7 @@ export function createCodexParser(): StreamParser {
     }
     if (type === 'turn.failed') {
       const error = (obj.error ?? {}) as Json
-      out.push({ kind: 'result', text: str(error.message) || lastError || 'Codex terminó con un error.', isError: true, sessionId: threadId })
+      out.push({ kind: 'result', text: str(error.message) || lastError || t('st.codexError'), isError: true, sessionId: threadId })
       return
     }
     if (type === 'turn.completed') {
@@ -256,19 +258,19 @@ export function agyActivity(tool: string, info: string): string {
   switch (tool) {
     case 'read_file':
     case 'view_file':
-      return `Leyendo ${basename(agyParam(info, 'Path') || agyParam(info, 'AbsolutePath')) || 'archivo'}`
+      return t('st.reading', { file: basename(agyParam(info, 'Path') || agyParam(info, 'AbsolutePath')) || t('st.file') })
     case 'grep_search':
-      return `Buscando “${clip(agyParam(info, 'Query') || agyParam(info, 'Pattern'), 40)}”`
+      return t('st.searching', { q: clip(agyParam(info, 'Query') || agyParam(info, 'Pattern'), 40) })
     case 'find_by_name':
     case 'list_dir':
-      return 'Explorando archivos'
+      return t('st.exploring')
     case 'run_command':
-      return `Ejecutando ${clip(agyParam(info, 'CommandLine'), 60)}`
+      return t('st.running', { cmd: clip(agyParam(info, 'CommandLine'), 60) })
     case 'search_web':
     case 'read_url_content':
-      return 'Consultando la web'
+      return t('st.webLookup')
     default:
-      return `Usando ${tool || 'una herramienta'}`
+      return t('st.using', { tool: tool || t('st.aTool') })
   }
 }
 
@@ -313,7 +315,7 @@ export function createAgyParser(): StreamParser {
       const ok = result.status === 'SUCCESS'
       out.push({
         kind: 'result',
-        text: ok ? str(result.response) : str(result.error) || 'Antigravity terminó con un error.',
+        text: ok ? str(result.response) : str(result.error) || t('st.agyError'),
         isError: !ok,
         sessionId: typeof result.conversation_id === 'string' ? result.conversation_id : conversation
       })

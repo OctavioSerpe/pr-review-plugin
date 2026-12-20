@@ -1,6 +1,7 @@
 // The frames' only way out: `orca.plugin.request` to the worker (which runs gh and claude),
 // `orca.shell.openExternal` for links, and `orca.storage` for small UI state.
 import type { PluginRequests } from 'orca'
+import { t } from '../shared/i18n.ts'
 import { h, icon } from './dom.ts'
 import { safeUrl } from './markdown.ts'
 import {
@@ -43,11 +44,19 @@ export async function request<K extends keyof PluginRequests>(
     const e = error as { code?: string; message?: string }
     const code = e.code ?? 'action_failed'
     let message = e.message ?? String(error)
-    if (code === 'timeout') message = 'GitHub tardó demasiado en responder. Probá de nuevo.'
-    else if (code === 'unavailable' && !message) message = 'El worker del plugin no está disponible.'
-    else if (code === 'consent_required') message = 'El plugin necesita aprobación en Orca (Settings → Plugins).'
+    if (code === 'timeout') message = t('bridge.timeout')
+    else if (code === 'unavailable' && !message) message = t('bridge.unavailable')
+    else if (code === 'consent_required') message = t('bridge.consent')
     throw new RequestError(message, code)
   }
+}
+
+/** Tells the worker Orca's UI language (it has no locale of its own) for its notifications,
+ *  errors and status bar text. */
+export function reportLocale(): void {
+  const locale = orca.locale
+  if (typeof locale !== 'string' || !locale) return
+  void request('app.locale', { locale }, { timeoutMs: 10_000 }).catch(() => undefined)
 }
 
 export function errorText(error: unknown): string {
@@ -60,10 +69,10 @@ export async function openExternal(url: string): Promise<void> {
   try {
     const result = await orca.shell?.openExternal(safe)
     if (result && !result.opened && result.reason === 'consent-unavailable') {
-      toast('No se pudo abrir el enlace: la ventana de Orca no está visible.', 'error')
+      toast(t('bridge.linkHidden'), 'error')
     }
   } catch (error) {
-    toast(`No se pudo abrir el enlace: ${errorText(error)}`, 'error')
+    toast(t('bridge.linkFailed', { error: errorText(error) }), 'error')
   }
 }
 
@@ -107,7 +116,7 @@ export function toast(
           action.label
         )
       : null,
-    h('button', { class: 'icon-btn', title: 'Cerrar', 'aria-label': 'Cerrar', onClick: () => el.remove() }, icon('x', 12))
+    h('button', { class: 'icon-btn', title: t('common.close'), 'aria-label': t('common.close'), onClick: () => el.remove() }, icon('x', 12))
   )
   toastHost.appendChild(el)
   setTimeout(() => el.remove(), tone === 'error' ? Math.max(ms, 8000) : ms)

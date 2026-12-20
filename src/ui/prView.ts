@@ -15,6 +15,7 @@ import type {
   ReviewThread,
   ThreadComment
 } from '../protocol.ts'
+import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { ChatView } from './chatView.ts'
@@ -94,15 +95,15 @@ export function checksBadge(checks: ChecksSummary, onClick?: () => void): HTMLEl
     checks.state === 'success'
       ? `${checks.passed}/${checks.total} checks`
       : checks.state === 'failure'
-        ? `${checks.failed} fallando`
-        : `${checks.pending} pendientes`
+        ? t('checks.failing', { n: checks.failed })
+        : t('checks.pending', { n: checks.pending })
   const ic = checks.state === 'success' ? 'check' : checks.state === 'failure' ? 'x' : 'dot'
   return h(
     onClick ? 'button' : 'span',
     {
       class: `badge ${tone}`,
       style: onClick ? 'cursor:pointer' : undefined,
-      title: `${checks.passed} ok · ${checks.failed} fallando · ${checks.pending} pendientes · ${checks.skipped} omitidos`,
+      title: t('checks.summary', { passed: checks.passed, failed: checks.failed, pending: checks.pending, skipped: checks.skipped }),
       onClick
     },
     icon(ic, 11),
@@ -111,9 +112,9 @@ export function checksBadge(checks: ChecksSummary, onClick?: () => void): HTMLEl
 }
 
 export function reviewBadge(decision: string): HTMLElement | null {
-  if (decision === 'APPROVED') return h('span', { class: 'badge tone-success' }, icon('check', 11), 'Aprobado')
-  if (decision === 'CHANGES_REQUESTED') return h('span', { class: 'badge tone-failure' }, icon('review', 11), 'Cambios pedidos')
-  if (decision === 'REVIEW_REQUIRED') return h('span', { class: 'badge tone-pending' }, icon('eye', 11), 'Review requerida')
+  if (decision === 'APPROVED') return h('span', { class: 'badge tone-success' }, icon('check', 11), t('pr.approved'))
+  if (decision === 'CHANGES_REQUESTED') return h('span', { class: 'badge tone-failure' }, icon('review', 11), t('pr.changesRequested'))
+  if (decision === 'REVIEW_REQUIRED') return h('span', { class: 'badge tone-pending' }, icon('eye', 11), t('pr.reviewRequired'))
   return null
 }
 
@@ -200,7 +201,7 @@ export class PrView {
     this.top = h('div', { class: 'prv-top' })
     this.nav = h('div', { class: 'prv-nav' })
     this.main = h('div', { class: 'prv-main' })
-    this.resizer = h('div', { class: 'prv-resizer', title: 'Arrastrá para cambiar el ancho del agente' })
+    this.resizer = h('div', { class: 'prv-resizer', title: t('pr.resizeAgent') })
     this.chatPane = h('div', { class: 'prv-chat hidden' })
     this.el = h('div', { class: 'prv' }, this.top, this.nav, h('div', { class: 'prv-body' }, this.main, this.resizer, this.chatPane))
     this.chat = new ChatView({
@@ -385,7 +386,7 @@ export class PrView {
         .then((out) => (out.truncated ? null : out.text.replace(/\n$/, '').split('\n')))
         .catch((error) => {
           this.fileCache.delete(key)
-          toast(`No se pudo leer el archivo: ${errorText(error)}`, 'error')
+          toast(t('pr.fileReadError', { error: errorText(error) }), 'error')
           return null
         })
       this.fileCache.set(key, hit)
@@ -405,7 +406,7 @@ export class PrView {
     this.diffs.get(c.path)?.render()
     this.updateFileHead(c.path)
     this.renderNav()
-    toast('Comentario agregado a la review pendiente', 'success', { label: 'Terminar review', run: () => this.setPop('review') }, 3500)
+    toast(t('pr.addedToReview'), 'success', { label: t('pr.finishReview'), run: () => this.setPop('review') }, 3500)
   }
 
   private removePending(id: string): void {
@@ -428,11 +429,11 @@ export class PrView {
         commitId: this.pr.headRefOid,
         comment: toInput(c)
       })
-      toast('Comentario publicado', 'success')
+      toast(t('pr.commentPosted'), 'success')
       void this.reloadPr()
       return true
     } catch (error) {
-      toast(`GitHub rechazó el comentario: ${errorText(error)}`, 'error')
+      toast(t('pr.commentRejected', { error: errorText(error) }), 'error')
       return false
     }
   }
@@ -441,12 +442,12 @@ export class PrView {
     try {
       const out = await request('pr.reply', { repo: this.opts.repo, threadId: thread.id, body })
       thread.comments.push(
-        out.comment ?? { id: `local-${Date.now()}`, databaseId: null, author: this.pr?.viewer ?? 'vos', body, createdAt: new Date().toISOString() }
+        out.comment ?? { id: `local-${Date.now()}`, databaseId: null, author: this.pr?.viewer ?? t('common.you'), body, createdAt: new Date().toISOString() }
       )
       void this.reloadPr()
       return true
     } catch (error) {
-      toast(`No se pudo responder: ${errorText(error)}`, 'error')
+      toast(t('pr.replyFailed', { error: errorText(error) }), 'error')
       return false
     }
   }
@@ -459,7 +460,7 @@ export class PrView {
       this.updateToolbar()
       return true
     } catch (error) {
-      toast(`No se pudo ${resolved ? 'resolver' : 'reabrir'} el thread: ${errorText(error)}`, 'error')
+      toast(t(resolved ? 'pr.resolveFailed' : 'pr.unresolveFailed', { error: errorText(error) }), 'error')
       return false
     }
   }
@@ -469,7 +470,7 @@ export class PrView {
     const event = this.reviewEvent
     const body = this.reviewBody
     if (event !== 'APPROVE' && !body.trim() && this.pending.length === 0) {
-      toast('Escribí un comentario o agregá comentarios inline.', 'error')
+      toast(t('pr.reviewEmpty'), 'error')
       return
     }
     button.disabled = true
@@ -490,14 +491,14 @@ export class PrView {
       this.savePending()
       this.reviewBody = ''
       this.pop = null
-      const label = event === 'APPROVE' ? 'Aprobaste el PR' : event === 'REQUEST_CHANGES' ? 'Pediste cambios' : 'Review enviada'
-      toast(label, 'success', out.url ? { label: 'Ver en GitHub', run: () => void openExternal(out.url as string) } : undefined)
+      const label = event === 'APPROVE' ? t('pr.approvedToast') : event === 'REQUEST_CHANGES' ? t('pr.changesToast') : t('pr.reviewSent')
+      toast(label, 'success', out.url ? { label: t('common.viewOnGitHub'), run: () => void openExternal(out.url as string) } : undefined)
       this.renderNav()
       this.refreshDiffs()
       void this.reloadPr()
     } catch (error) {
       button.disabled = false
-      toast(`GitHub rechazó la review: ${errorText(error)}`, 'error')
+      toast(t('pr.reviewRejected', { error: errorText(error) }), 'error')
     }
   }
 
@@ -508,11 +509,11 @@ export class PrView {
     try {
       await request('pr.comment', { repo: this.opts.repo, number: this.opts.number, body })
       this.convDraft = ''
-      toast('Comentario publicado', 'success')
+      toast(t('pr.commentPosted'), 'success')
       await this.reloadPr()
     } catch (error) {
       button.disabled = false
-      toast(`No se pudo comentar: ${errorText(error)}`, 'error')
+      toast(t('pr.commentFailed', { error: errorText(error) }), 'error')
     }
   }
 
@@ -530,7 +531,7 @@ export class PrView {
     if (!pr) return
     const f = this.mergeForm
     button.disabled = true
-    button.replaceChildren(h('span', { class: 'spinner sm' }), 'Mergeando…')
+    button.replaceChildren(h('span', { class: 'spinner sm' }), t('pr.merging'))
     try {
       const out = await request(
         'pr.merge',
@@ -550,15 +551,15 @@ export class PrView {
       this.renderNav()
       if (this.tab === 'overview') this.renderMain()
       if (out.pr && out.pr.state === 'MERGED') {
-        toast(`PR #${pr.number} mergeado`, 'success', out.pr.url ? { label: 'Ver en GitHub', run: () => void openExternal(pr.url) } : undefined)
+        toast(t('pr.merged', { n: pr.number }), 'success', out.pr.url ? { label: t('common.viewOnGitHub'), run: () => void openExternal(pr.url) } : undefined)
       } else {
-        toast('GitHub aceptó el merge; actualizando el estado…', 'info')
+        toast(t('pr.mergeAccepted'), 'info')
         setTimeout(() => void this.reloadPr(), 4000)
       }
     } catch (error) {
       button.disabled = false
-      button.replaceChildren(icon('merged', 13), `Confirmar ${MERGE_LABELS[f.method].toLowerCase()}`)
-      toast(`No se pudo mergear: ${errorText(error)}`, 'error')
+      button.replaceChildren(icon('merged', 13), t('pr.confirmMerge', { method: MERGE_LABELS[f.method].toLowerCase() }))
+      toast(t('pr.mergeFailed', { error: errorText(error) }), 'error')
     }
   }
 
@@ -573,7 +574,7 @@ export class PrView {
       target.value = target.value.trim() ? `${target.value.trimEnd()}\n\n${text}` : text
       target.dispatchEvent(new Event('input'))
       target.focus()
-      toast('Respuesta cargada en el comentario', 'success', undefined, 2000)
+      toast(t('pr.answerToComment'), 'success', undefined, 2000)
       return
     }
     this.convDraft = this.convDraft.trim() ? `${this.convDraft.trimEnd()}\n\n${text}` : text
@@ -584,19 +585,19 @@ export class PrView {
       ta?.focus()
       ta?.scrollIntoView({ block: 'center' })
     })
-    toast('Respuesta cargada en el compositor del PR', 'success', undefined, 2000)
+    toast(t('pr.answerToComposer'), 'success', undefined, 2000)
   }
 
   private async launchAgent(instructions: string, agent: AgentChoice | null): Promise<boolean> {
     try {
       const out = await request('pr.launchAgent', { repo: this.opts.repo, number: this.opts.number, instructions, ...(agent ? { agent } : {}) })
-      toast(`${out.agentLabel} lanzado en ${out.workspaceName}`, 'success', {
-        label: 'Ir a la terminal',
+      toast(t('pr.agentLaunched', { agent: out.agentLabel, workspace: out.workspaceName }), 'success', {
+        label: t('pr.goToTerminal'),
         run: () => void request('pr.focusTerminal', { terminalId: out.terminalId }).catch((e) => toast(errorText(e), 'error'))
       }, 9000)
       return true
     } catch (error) {
-      toast(`No se pudo lanzar el agente: ${errorText(error)}`, 'error')
+      toast(t('pr.launchFailed', { error: errorText(error) }), 'error')
       return false
     }
   }
@@ -735,27 +736,27 @@ export class PrView {
       'button',
       {
         class: 'btn btn-xs btn-ghost',
-        title: 'Copiar el link de GitHub',
+        title: t('pr.copyLinkTitle'),
         onClick: async () => {
           const ok = await copyText(url)
           if (!ok) {
-            toast('No se pudo copiar el link.', 'error')
+            toast(t('pr.copyFailed'), 'error')
             return
           }
           copyBtn.classList.add('copied')
-          replace(copyBtn, icon('check', 12), 'Copiado')
+          replace(copyBtn, icon('check', 12), t('common.copied'))
           setTimeout(() => {
             copyBtn.classList.remove('copied')
-            replace(copyBtn, icon('link', 12), this.compact ? null : 'Copiar link')
+            replace(copyBtn, icon('link', 12), this.compact ? null : t('pr.copyLink'))
           }, 1600)
         }
       },
       icon('link', 12),
-      this.compact ? null : 'Copiar link'
+      this.compact ? null : t('pr.copyLink')
     )
     replace(
       this.top,
-      o.onBack ? h('button', { class: 'icon-btn', title: 'Volver a la lista', 'aria-label': 'Volver', onClick: () => o.onBack?.() }, icon('back', 15)) : null,
+      o.onBack ? h('button', { class: 'icon-btn', title: t('pr.backToList'), 'aria-label': t('pr.back'), onClick: () => o.onBack?.() }, icon('back', 15)) : null,
       pr ? stateIcon(pr) : this.loadingPr ? h('span', { class: 'spinner sm' }) : icon('pr', 16, 'muted'),
       h(
         'div',
@@ -770,9 +771,9 @@ export class PrView {
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       copyBtn,
-      h('button', { class: 'btn btn-xs btn-ghost', title: 'Abrir en GitHub', onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : 'GitHub'),
-      o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: 'Abrir en una pestaña', 'aria-label': 'Abrir en una pestaña', onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
-      h('button', { class: 'icon-btn sm', title: 'Refrescar', 'aria-label': 'Refrescar', onClick: () => void this.refresh() }, icon('refresh', 14)),
+      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : 'GitHub'),
+      o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
+      h('button', { class: 'icon-btn sm', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.refresh() }, icon('refresh', 14)),
       this.themeBtn
     )
   }
@@ -792,19 +793,32 @@ export class PrView {
         'button',
         {
           class: `btn btn-sm agent-btn${this.prefs.chatOpen ? ' on' : ''}`,
-          title: `${this.prefs.chatOpen ? 'Cerrar' : 'Abrir'} el agente (⌘J)`,
+          title: this.prefs.chatOpen ? t('pr.closeAgent') : t('pr.openAgent'),
           'aria-pressed': this.prefs.chatOpen ? 'true' : 'false',
           onClick: () => this.toggleChat()
         },
         icon('agent', 13),
-        'Agente'
+        t('pr.agent')
       )
     )
+    this.keepPopsInView()
+  }
+
+  /** A popover opens under its button, right-aligned. In a narrow panel the button can sit near
+   *  the left edge (the bar wraps), so the popover shifts back inside the window. */
+  private keepPopsInView(): void {
+    const width = document.documentElement.clientWidth
+    for (const pop of this.el.querySelectorAll<HTMLElement>('.pop')) {
+      pop.style.translate = ''
+      const r = pop.getBoundingClientRect()
+      const dx = r.left < 8 ? 8 - r.left : r.right > width - 8 ? Math.max(8 - r.left, width - 8 - r.right) : 0
+      if (dx) pop.style.translate = `${Math.round(dx)}px 0`
+    }
   }
 
   private mergeControl(pr: PrDetail): HTMLElement {
     if (pr.state === 'MERGED') return h('span', { class: 'btn btn-sm merged-pill', title: pr.mergedAt ? fullTime(pr.mergedAt) : '' }, icon('merged', 13), 'Merged')
-    if (pr.state === 'CLOSED') return h('span', { class: 'btn btn-sm closed-pill' }, icon('closed', 13), 'Cerrado')
+    if (pr.state === 'CLOSED') return h('span', { class: 'btn btn-sm closed-pill' }, icon('closed', 13), t('pr.closed'))
     const reason = mergeBlockReason(pr)
     const method = this.prefs.mergeMethod
     const menu =
@@ -824,7 +838,7 @@ export class PrView {
                   h(
                     'div',
                     { class: 'xs muted' },
-                    m === 'squash' ? 'Combina los commits en uno sobre la base.' : m === 'merge' ? 'Agrega todos los commits con un commit de merge.' : 'Reaplica los commits sobre la base, sin merge commit.'
+                    m === 'squash' ? t('merge.squashHelp') : m === 'merge' ? t('merge.mergeHelp') : t('merge.rebaseHelp')
                   )
                 )
               )
@@ -836,7 +850,7 @@ export class PrView {
       { class: 'split-btn pop-anchor', 'data-pop': '' },
       h(
         'button',
-        { class: 'btn btn-sm btn-merge', disabled: Boolean(reason), title: reason ?? `${MERGE_LABELS[method]} en ${pr.baseRefName}`, onClick: () => this.openMerge(method) },
+        { class: 'btn btn-sm btn-merge', disabled: Boolean(reason), title: reason ?? t('merge.intoBase', { method: MERGE_LABELS[method], base: pr.baseRefName }), onClick: () => this.openMerge(method) },
         icon('merged', 13),
         this.compact ? 'Merge' : MERGE_LABELS[method]
       ),
@@ -845,8 +859,8 @@ export class PrView {
         {
           class: 'btn btn-sm btn-merge caret',
           disabled: Boolean(reason),
-          title: 'Elegir el método de merge',
-          'aria-label': 'Elegir el método de merge',
+          title: t('merge.chooseMethod'),
+          'aria-label': t('merge.chooseMethod'),
           onClick: () => this.setPop(this.pop === 'merge-menu' ? null : 'merge-menu')
         },
         icon('chevron-down', 12)
@@ -859,9 +873,9 @@ export class PrView {
   private mergePop(pr: PrDetail): HTMLElement {
     const f = this.mergeForm
     const rebase = f.method === 'rebase'
-    const subject = h('input', { class: 'input', value: f.subject, placeholder: 'Título del commit', 'aria-label': 'Título del commit' }) as HTMLInputElement
+    const subject = h('input', { class: 'input', value: f.subject, placeholder: t('merge.subjectPlaceholder'), 'aria-label': t('merge.subjectPlaceholder') }) as HTMLInputElement
     subject.addEventListener('input', () => (f.subject = subject.value))
-    const body = h('textarea', { class: 'textarea', rows: 4, value: f.body, placeholder: 'Mensaje (opcional)', 'aria-label': 'Mensaje del commit' }) as HTMLTextAreaElement
+    const body = h('textarea', { class: 'textarea', rows: 4, value: f.body, placeholder: t('merge.bodyPlaceholder'), 'aria-label': t('merge.bodyAria') }) as HTMLTextAreaElement
     autosize(body, 220)
     body.addEventListener('input', () => (f.body = body.value))
     const del = h('input', {
@@ -872,7 +886,7 @@ export class PrView {
         void save(PREFS_KEY, this.prefs)
       }
     })
-    const go = h('button', { class: 'btn btn-sm btn-merge', onClick: () => void this.doMerge(go) }, icon('merged', 13), `Confirmar ${MERGE_LABELS[f.method].toLowerCase()}`)
+    const go = h('button', { class: 'btn btn-sm btn-merge', onClick: () => void this.doMerge(go) }, icon('merged', 13), t('pr.confirmMerge', { method: MERGE_LABELS[f.method].toLowerCase() }))
     const n = pr.commits.length
     const branch = branchState(pr)
     if (!rebase)
@@ -890,24 +904,24 @@ export class PrView {
         'div',
         { class: 'small muted', style: 'margin-bottom:10px' },
         f.method === 'squash'
-          ? `Los ${n} commit${n === 1 ? '' : 's'} se combinan en uno sobre `
+          ? tn(n, 'merge.squashIntroOne', 'merge.squashIntroOther')
           : f.method === 'merge'
-            ? `Los ${n} commit${n === 1 ? '' : 's'} entran a `
-            : `Los ${n} commit${n === 1 ? '' : 's'} se reaplican sobre `,
+            ? tn(n, 'merge.mergeIntroOne', 'merge.mergeIntroOther')
+            : tn(n, 'merge.rebaseIntroOne', 'merge.rebaseIntroOther'),
         h('span', { class: 'branch' }, pr.baseRefName),
         '.'
       ),
-      rebase ? null : [h('label', { class: 'field-label' }, 'Título'), subject, h('label', { class: 'field-label' }, 'Mensaje'), body],
-      h('label', { class: 'checkbox merge-del' }, del, h('span', null, 'Borrar la rama ', h('span', { class: 'branch' }, pr.headRefName), ' después de mergear')),
-      pr.checks.state === 'failure' ? h('div', { class: 'note tone-failure' }, icon('warning', 12), `${pr.checks.failed} check${pr.checks.failed === 1 ? '' : 's'} fallando.`) : null,
-      pr.checks.state === 'pending' ? h('div', { class: 'note tone-pending' }, icon('clock', 12), 'Hay checks en curso.') : null,
-      branch && branch.tone === 'pending' ? h('div', { class: 'note tone-pending' }, icon('warning', 12), 'La rama está atrasada respecto de la base.') : null,
-      pr.mergeStateStatus === 'BLOCKED' ? h('div', { class: 'note tone-pending' }, icon('warning', 12), 'GitHub marca el merge como bloqueado (reviews o checks requeridos); puede rechazarlo.') : null,
+      rebase ? null : [h('label', { class: 'field-label' }, t('merge.title')), subject, h('label', { class: 'field-label' }, t('merge.message')), body],
+      h('label', { class: 'checkbox merge-del' }, del, h('span', null, t('merge.deleteBranchBefore'), h('span', { class: 'branch' }, pr.headRefName), t('merge.deleteBranchAfter'))),
+      pr.checks.state === 'failure' ? h('div', { class: 'note tone-failure' }, icon('warning', 12), tn(pr.checks.failed, 'checks.failingNoteOne', 'checks.failingNoteOther')) : null,
+      pr.checks.state === 'pending' ? h('div', { class: 'note tone-pending' }, icon('clock', 12), t('checks.runningNote')) : null,
+      branch && branch.tone === 'pending' ? h('div', { class: 'note tone-pending' }, icon('warning', 12), t('merge.behind')) : null,
+      pr.mergeStateStatus === 'BLOCKED' ? h('div', { class: 'note tone-pending' }, icon('warning', 12), t('merge.blocked')) : null,
       h(
         'div',
         { class: 'composer-foot', style: 'margin-top:12px' },
         h('span', { class: 'grow' }),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => this.setPop(null) }, 'Cancelar'),
+        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => this.setPop(null) }, t('common.cancel')),
         go
       )
     )
@@ -923,7 +937,7 @@ export class PrView {
         {
           class: `btn btn-sm${this.pending.length ? ' btn-primary' : ''}`,
           disabled: !pr,
-          title: 'Comentar, aprobar o pedir cambios',
+          title: t('review.buttonTitle'),
           onClick: () => this.setPop(this.pop === 'review' ? null : 'review')
         },
         icon('review', 13),
@@ -937,7 +951,7 @@ export class PrView {
 
   private reviewPop(pr: PrDetail): HTMLElement {
     const own = Boolean(pr.viewer && pr.viewer.toLowerCase() === pr.author.toLowerCase())
-    const ta = h('textarea', { class: 'textarea', rows: 4, placeholder: 'Comentario general de la review (Markdown)', value: this.reviewBody }) as HTMLTextAreaElement
+    const ta = h('textarea', { class: 'textarea', rows: 4, placeholder: t('review.bodyPlaceholder'), value: this.reviewBody }) as HTMLTextAreaElement
     autosize(ta, 260)
     ta.addEventListener('input', () => (this.reviewBody = ta.value))
     ta.addEventListener('focus', () => (this.lastComposer = ta))
@@ -959,25 +973,25 @@ export class PrView {
         icon(ic, 14),
         h('div', null, h('div', { class: 'radio-title' }, title), h('div', { class: 'desc' }, desc))
       )
-    const submit = h('button', { class: 'btn btn-primary btn-sm', onClick: () => void this.submitReview(submit) }, 'Enviar review')
+    const submit = h('button', { class: 'btn btn-primary btn-sm', onClick: () => void this.submitReview(submit) }, t('review.submit'))
     requestAnimationFrame(() => ta.isConnected && ta.focus())
     return h(
       'div',
       { class: 'pop review-pop' },
-      h('h4', null, 'Terminar la review'),
+      h('h4', null, t('review.finish')),
       ta,
       h(
         'div',
         { class: 'radios' },
-        option('COMMENT', 'Comment', 'Feedback general sin aprobar.', 'comment'),
-        option('APPROVE', 'Approve', own ? 'No podés aprobar tu propio PR.' : 'Aprobar los cambios para mergear.', 'check-circle', own),
-        option('REQUEST_CHANGES', 'Request changes', own ? 'No podés pedir cambios en tu propio PR.' : 'Hay que resolverlo antes de mergear.', 'x-circle', own)
+        option('COMMENT', 'Comment', t('review.commentHelp'), 'comment'),
+        option('APPROVE', 'Approve', own ? t('review.approveOwn') : t('review.approveHelp'), 'check-circle', own),
+        option('REQUEST_CHANGES', 'Request changes', own ? t('review.requestOwn') : t('review.requestHelp'), 'x-circle', own)
       ),
       this.pending.length
         ? h(
             'div',
             null,
-            h('div', { class: 'field-label' }, `Comentarios inline pendientes (${this.pending.length})`),
+            h('div', { class: 'field-label' }, t('review.pendingTitle', { n: this.pending.length })),
             h(
               'div',
               { class: 'pending-list' },
@@ -992,17 +1006,17 @@ export class PrView {
                     h('div', { class: 'mono xs muted ellipsis' }, `${splitPath(p.path).base} · ${rangeLabel(p)}`),
                     h('div', { class: 'ellipsis small' }, p.body.split('\n')[0])
                   ),
-                  h('button', { class: 'icon-btn sm', title: 'Quitar', 'aria-label': 'Quitar comentario pendiente', onClick: () => this.removePending(p.id) }, icon('trash', 12))
+                  h('button', { class: 'icon-btn sm', title: t('review.remove'), 'aria-label': t('review.removeAria'), onClick: () => this.removePending(p.id) }, icon('trash', 12))
                 )
               )
             )
           )
-        : h('div', { class: 'xs muted', style: 'margin:8px 0 0' }, 'Tip: en Diff, tocá “+” en una línea (o arrastrá sobre los números) para sumar comentarios inline.'),
+        : h('div', { class: 'xs muted', style: 'margin:8px 0 0' }, t('review.tip')),
       h(
         'div',
         { class: 'composer-foot', style: 'margin-top:10px' },
         h('span', { class: 'grow' }),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => this.setPop(null) }, 'Cancelar'),
+        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => this.setPop(null) }, t('common.cancel')),
         submit
       )
     )
@@ -1041,11 +1055,11 @@ export class PrView {
           extra ?? null,
           h('span', { class: 'muted', title: fullTime(c.createdAt) }, relTime(c.createdAt)),
           h('span', { class: 'grow' }),
-          c.url ? h('button', { class: 'icon-btn xs', title: 'Ver en GitHub', 'aria-label': 'Ver en GitHub', onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
+          c.url ? h('button', { class: 'icon-btn xs', title: t('common.viewOnGitHub'), 'aria-label': t('common.viewOnGitHub'), onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
         ),
         c.body.trim()
           ? h('div', { class: 'md', html: renderMarkdown(c.body, { suggestionBase: ctx?.base ?? null, path: ctx?.path }) })
-          : h('div', { class: 'muted small' }, 'Sin texto.')
+          : h('div', { class: 'muted small' }, t('pr.noText'))
       )
     )
   }
@@ -1063,7 +1077,7 @@ export class PrView {
     const pr = this.pr
     if (!pr) {
       if (this.error) {
-        return h('div', { class: 'ov-empty' }, h('div', { class: 'error-box' }, this.error), h('button', { class: 'btn', onClick: () => void this.loadPr() }, icon('refresh', 13), 'Reintentar'))
+        return h('div', { class: 'ov-empty' }, h('div', { class: 'error-box' }, this.error), h('button', { class: 'btn', onClick: () => void this.loadPr() }, icon('refresh', 13), t('common.retry')))
       }
       return h(
         'div',
@@ -1089,7 +1103,7 @@ export class PrView {
         { class: 'ov-meta' },
         avatar(pr.author, 18),
         h('b', null, pr.author),
-        h('span', { class: 'muted', title: fullTime(pr.createdAt) }, `abrió ${relTime(pr.createdAt)}`),
+        h('span', { class: 'muted', title: fullTime(pr.createdAt) }, t('pr.opened', { time: relTime(pr.createdAt) })),
         h('span', { class: 'sep' }, '·'),
         h('span', { class: 'branch', title: pr.baseRefName }, pr.baseRefName),
         h('span', { class: 'muted' }, '←'),
@@ -1100,7 +1114,7 @@ export class PrView {
     const description = h(
       'section',
       { class: 'ov-section' },
-      h('div', { class: 'md ov-body', html: renderMarkdown(pr.body) || '<p class="muted">Sin descripción.</p>' })
+      h('div', { class: 'md ov-body', html: renderMarkdown(pr.body) || `<p class="muted">${t('pr.noDescription')}</p>` })
     )
     const ov = h(
       'div',
@@ -1120,7 +1134,7 @@ export class PrView {
       { class: 'ov-section' },
       h('h3', { class: 'ov-h' }, 'Commits', h('span', { class: 'count' }, commits.length)),
       commits.length === 0
-        ? h('div', { class: 'muted small' }, 'Sin commits.')
+        ? h('div', { class: 'muted small' }, t('pr.noCommits'))
         : h(
             'div',
             { class: 'commit-list' },
@@ -1133,14 +1147,14 @@ export class PrView {
                   'div',
                   { class: 'commit-line' },
                   icon('commit', 14, 'muted'),
-                  h('button', { class: 'commit-title', title: 'Ver el diff de este commit', onClick: () => void this.selectCommit(c.oid) }, c.headline),
+                  h('button', { class: 'commit-title', title: t('pr.commitDiff'), onClick: () => void this.selectCommit(c.oid) }, c.headline),
                   c.body.trim()
                     ? h(
                         'button',
                         {
                           class: 'icon-btn xs',
-                          title: open ? 'Ocultar el mensaje' : 'Ver el mensaje completo',
-                          'aria-label': 'Mensaje completo',
+                          title: open ? t('pr.hideMessage') : t('pr.showMessage'),
+                          'aria-label': t('pr.fullMessage'),
                           'aria-expanded': open ? 'true' : 'false',
                           onClick: () => {
                             if (open) this.openCommits.delete(c.oid)
@@ -1154,7 +1168,7 @@ export class PrView {
                   h('span', { class: 'grow' }),
                   h('span', { class: 'xs muted ellipsis commit-author' }, c.author),
                   h('span', { class: 'xs muted commit-date', title: fullTime(c.date) }, relTime(c.date)),
-                  h('button', { class: 'sha mono', title: 'Ver el diff de este commit', onClick: () => void this.selectCommit(c.oid) }, c.oid.slice(0, 7))
+                  h('button', { class: 'sha mono', title: t('pr.commitDiff'), onClick: () => void this.selectCommit(c.oid) }, c.oid.slice(0, 7))
                 ),
                 open ? h('pre', { class: 'commit-body' }, c.body.trim()) : null
               )
@@ -1167,20 +1181,20 @@ export class PrView {
     const items: { at: number; el: HTMLElement }[] = []
     items.push({
       at: Date.parse(pr.createdAt) || 0,
-      el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot' }, icon('pr', 12)), avatar(pr.author, 16), h('b', null, pr.author), h('span', null, 'abrió el PR'), h('span', { class: 'muted', title: fullTime(pr.createdAt) }, relTime(pr.createdAt)))
+      el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot' }, icon('pr', 12)), avatar(pr.author, 16), h('b', null, pr.author), h('span', null, t('tl.openedPr')), h('span', { class: 'muted', title: fullTime(pr.createdAt) }, relTime(pr.createdAt)))
     })
     for (const c of pr.comments) {
-      items.push({ at: Date.parse(c.createdAt) || 0, el: h('div', { class: 'tl-card' }, this.commentEl(c, h('span', { class: 'muted' }, 'comentó'))) })
+      items.push({ at: Date.parse(c.createdAt) || 0, el: h('div', { class: 'tl-card' }, this.commentEl(c, h('span', { class: 'muted' }, t('tl.commented')))) })
     }
     for (const r of pr.reviews) {
       const verb =
         r.state === 'APPROVED'
-          ? { text: 'aprobó', ic: 'check-circle', cls: 'c-green' }
+          ? { text: t('tl.approved'), ic: 'check-circle', cls: 'c-green' }
           : r.state === 'CHANGES_REQUESTED'
-            ? { text: 'pidió cambios', ic: 'x-circle', cls: 'c-red' }
+            ? { text: t('tl.requestedChanges'), ic: 'x-circle', cls: 'c-red' }
             : r.state === 'DISMISSED'
-              ? { text: 'hizo una review (descartada)', ic: 'eye', cls: 'muted' }
-              : { text: 'hizo una review', ic: 'eye', cls: 'muted' }
+              ? { text: t('tl.reviewedDismissed'), ic: 'eye', cls: 'muted' }
+              : { text: t('tl.reviewed'), ic: 'eye', cls: 'muted' }
       const event = h(
         'div',
         { class: 'tl-event' },
@@ -1196,9 +1210,9 @@ export class PrView {
       })
     }
     if (pr.state === 'MERGED' && pr.mergedAt) {
-      items.push({ at: Date.parse(pr.mergedAt) || 0, el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot state-merged' }, icon('merged', 12)), h('span', null, 'Mergeado en '), h('span', { class: 'branch' }, pr.baseRefName), h('span', { class: 'muted', title: fullTime(pr.mergedAt) }, relTime(pr.mergedAt))) })
+      items.push({ at: Date.parse(pr.mergedAt) || 0, el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot state-merged' }, icon('merged', 12)), h('span', null, t('tl.mergedInto')), h('span', { class: 'branch' }, pr.baseRefName), h('span', { class: 'muted', title: fullTime(pr.mergedAt) }, relTime(pr.mergedAt))) })
     } else if (pr.state === 'CLOSED' && pr.closedAt) {
-      items.push({ at: Date.parse(pr.closedAt) || 0, el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot state-closed' }, icon('closed', 12)), h('span', null, 'Cerrado'), h('span', { class: 'muted', title: fullTime(pr.closedAt) }, relTime(pr.closedAt))) })
+      items.push({ at: Date.parse(pr.closedAt) || 0, el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot state-closed' }, icon('closed', 12)), h('span', null, t('pr.closed')), h('span', { class: 'muted', title: fullTime(pr.closedAt) }, relTime(pr.closedAt))) })
     }
     items.sort((a, b) => a.at - b.at)
 
@@ -1208,7 +1222,7 @@ export class PrView {
         ? h(
             'div',
             { class: 'tl-threads' },
-            h('div', { class: 'tl-threads-head' }, icon('comment', 12), h('b', null, 'Comentarios en el código'), h('span', { class: 'muted' }, `${unresolved.length} sin resolver de ${pr.threads.length}`)),
+            h('div', { class: 'tl-threads-head' }, icon('comment', 12), h('b', null, t('tl.codeComments')), h('span', { class: 'muted' }, t('tl.unresolvedOf', { unresolved: unresolved.length, total: pr.threads.length }))),
             (unresolved.length ? unresolved : pr.threads).slice(0, 30).map((t) =>
               h(
                 'button',
@@ -1225,14 +1239,14 @@ export class PrView {
     const ta = h('textarea', {
       class: 'textarea',
       rows: 3,
-      placeholder: 'Dejá un comentario… (Markdown)',
+      placeholder: t('composer.placeholder'),
       value: this.convDraft,
       'data-composer': 'conversation'
     }) as HTMLTextAreaElement
     autosize(ta, 400)
     const preview = h('div', { class: 'md preview' })
     const sync = () => {
-      preview.innerHTML = renderMarkdown(this.convDraft) || '<p class="muted">Nada para previsualizar.</p>'
+      preview.innerHTML = renderMarkdown(this.convDraft) || `<p class="muted">${t('common.nothingToPreview')}</p>`
     }
     ta.addEventListener('input', () => {
       this.convDraft = ta.value
@@ -1245,7 +1259,7 @@ export class PrView {
         send.click()
       }
     })
-    const send = h('button', { class: 'btn btn-primary btn-sm', disabled: !this.convDraft.trim(), onClick: () => void this.postComment(send, ta) }, 'Comentar')
+    const send = h('button', { class: 'btn btn-primary btn-sm', disabled: !this.convDraft.trim(), onClick: () => void this.postComment(send, ta) }, t('composer.comment'))
     const previewBtn = h(
       'button',
       {
@@ -1254,11 +1268,11 @@ export class PrView {
           this.convPreview = !this.convPreview
           ta.classList.toggle('hidden', this.convPreview)
           preview.classList.toggle('hidden', !this.convPreview)
-          previewBtn.textContent = this.convPreview ? 'Editar' : 'Vista previa'
+          previewBtn.textContent = this.convPreview ? t('common.edit') : t('common.preview')
           if (this.convPreview) sync()
         }
       },
-      this.convPreview ? 'Editar' : 'Vista previa'
+      this.convPreview ? t('common.edit') : t('common.preview')
     )
     ta.classList.toggle('hidden', this.convPreview)
     preview.classList.toggle('hidden', !this.convPreview)
@@ -1278,7 +1292,7 @@ export class PrView {
         h(
           'div',
           { class: 'composer-foot' },
-          h('span', { class: 'xs muted grow' }, 'Para aprobar o pedir cambios usá Review. ', h('span', { class: 'kbd' }, '⌘↵'), ' comenta.'),
+          h('span', { class: 'xs muted grow' }, t('composer.hint'), h('span', { class: 'kbd' }, '⌘↵'), t('composer.hintSend')),
           previewBtn,
           send
         )
@@ -1292,14 +1306,14 @@ export class PrView {
     const checks = pr.checks
     const checksRow =
       checks.state === 'none'
-        ? h('div', { class: 'rail-row' }, icon('circle', 13, 'muted'), h('span', null, 'Checks'), h('span', { class: 'grow' }), h('span', { class: 'muted' }, 'Sin checks'))
+        ? h('div', { class: 'rail-row' }, icon('circle', 13, 'muted'), h('span', null, 'Checks'), h('span', { class: 'grow' }), h('span', { class: 'muted' }, t('checks.none')))
         : h(
             'button',
             { class: 'rail-row clickable', 'aria-expanded': this.checksOpen ? 'true' : 'false', onClick: () => { this.checksOpen = !this.checksOpen; this.renderMain() } },
             icon(toneIcon(checks.state), 13, `tone-${checks.state}`),
             h('span', null, 'Checks'),
             h('span', { class: 'grow' }),
-            h('span', { class: 'muted' }, checks.state === 'success' ? `${checks.passed}/${checks.total}` : checks.state === 'failure' ? `${checks.failed} fallando` : `${checks.pending} en curso`),
+            h('span', { class: 'muted' }, checks.state === 'success' ? `${checks.passed}/${checks.total}` : checks.state === 'failure' ? t('checks.failing', { n: checks.failed }) : t('checks.running', { n: checks.pending })),
             icon(this.checksOpen ? 'chevron-down' : 'chevron-right', 12, 'muted')
           )
     const reviewers = pr.reviewers
@@ -1314,8 +1328,8 @@ export class PrView {
           class: 'rail-toggle icon-btn sm',
           'data-rail-toggle': '',
           hidden: !this.prefs.chatOpen,
-          title: this.prefs.railOpen ? 'Ocultar detalles' : 'Mostrar detalles',
-          'aria-label': 'Detalles del PR',
+          title: this.prefs.railOpen ? t('rail.hideDetails') : t('rail.showDetails'),
+          'aria-label': t('rail.detailsAria'),
           onClick: () => {
             this.prefs.railOpen = !this.prefs.railOpen
             void save(PREFS_KEY, this.prefs)
@@ -1333,7 +1347,7 @@ export class PrView {
           { class: 'rail-section' },
           h('div', { class: 'rail-h' }, 'Reviewers'),
           reviewers.length === 0
-            ? h('div', { class: 'rail-row muted' }, 'Sin reviewers')
+            ? h('div', { class: 'rail-row muted' }, t('rail.noReviewers'))
             : reviewers.map((r) => {
                 const meta = REVIEWER_LABELS[r.state] ?? REVIEWER_LABELS.COMMENTED
                 return h(
@@ -1360,7 +1374,7 @@ export class PrView {
           { class: 'rail-section', 'data-rail-files': '' },
           h('div', { class: 'rail-h' }, 'Files changed', h('span', { class: 'grow' }), stat(pr.additions, pr.deletions)),
           groups.length === 0
-            ? h('div', { class: 'rail-row muted' }, this.loadingDiff ? 'Cargando…' : 'Sin archivos')
+            ? h('div', { class: 'rail-row muted' }, this.loadingDiff ? t('common.loading') : t('rail.noFiles'))
             : groups.map((g) => {
                 const open = this.openGroups.has(g.group)
                 return h(
@@ -1428,7 +1442,7 @@ export class PrView {
                 ? icon('dot', 12, 'c-yellow')
                 : icon('circle', 12, 'muted'),
           h('span', { class: 'name ellipsis', title: c.workflow ? `${c.workflow} / ${c.name}` : c.name }, c.name),
-          c.url ? h('button', { class: 'icon-btn xs', title: 'Ver detalles', 'aria-label': 'Ver detalles', onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
+          c.url ? h('button', { class: 'icon-btn xs', title: t('rail.viewDetails'), 'aria-label': t('rail.viewDetails'), onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
         )
       )
     )
@@ -1504,13 +1518,13 @@ export class PrView {
     )
     this.fillToolbar(toolbar)
     if (this.loadingDiff && files.length === 0) {
-      col.append(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), h('div', null, this.commit ? 'Cargando el commit…' : 'Cargando diff…')))
+      col.append(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), h('div', null, this.commit ? t('diff.loadingCommit') : t('diff.loading'))))
       return view
     }
     if (this.diffError) {
       col.append(
         h('div', { class: 'error-box' }, this.diffError),
-        h('div', { style: 'padding:0 12px' }, h('button', { class: 'btn', onClick: () => void (this.commit ? this.selectCommit(this.commit) : this.loadDiff(true)) }, icon('refresh', 13), 'Reintentar'))
+        h('div', { style: 'padding:0 12px' }, h('button', { class: 'btn', onClick: () => void (this.commit ? this.selectCommit(this.commit) : this.loadDiff(true)) }, icon('refresh', 13), t('common.retry')))
       )
       return view
     }
@@ -1523,13 +1537,13 @@ export class PrView {
           icon('commit', 14),
           h('span', { class: 'sha mono' }, (this.commit ?? '').slice(0, 7)),
           h('span', { class: 'ellipsis grow' }, c?.headline ?? ''),
-          h('span', { class: 'xs muted' }, 'Solo lectura: los comentarios inline se hacen sobre todos los commits.'),
-          h('button', { class: 'btn btn-xs', onClick: () => void this.selectCommit(null) }, 'Ver todos los commits')
+          h('span', { class: 'xs muted' }, t('diff.readOnly')),
+          h('button', { class: 'btn btn-xs', onClick: () => void this.selectCommit(null) }, t('diff.viewAllCommits'))
         )
       )
     }
     if (files.length === 0) {
-      col.append(h('div', { class: 'empty' }, this.commit ? 'Este commit no tiene cambios de archivos.' : 'Este PR no tiene cambios.'))
+      col.append(h('div', { class: 'empty' }, this.commit ? t('diff.commitNoChanges') : t('diff.prNoChanges')))
       return view
     }
     if (this.compact && this.prefs.showTree) col.append(h('div', { class: 'tree-card' }, this.treeEl(files)))
@@ -1553,7 +1567,7 @@ export class PrView {
           h(
             'div',
             { class: 'file orphan' },
-            h('div', { class: 'outdated-title' }, `Comentarios en archivos que ya no están en el diff (${orphan.length})`),
+            h('div', { class: 'outdated-title' }, t('diff.orphans', { n: orphan.length })),
             orphan.map((t) =>
               threadElement(t, this.diffHost, {
                 folded: t.isResolved,
@@ -1576,6 +1590,7 @@ export class PrView {
   private updateToolbar(): void {
     const bar = this.main.querySelector('.diff-toolbar') as HTMLElement | null
     if (bar && this.tab === 'diff') this.fillToolbar(bar)
+    this.keepPopsInView()
   }
 
   private fillToolbar(bar: HTMLElement): void {
@@ -1596,8 +1611,8 @@ export class PrView {
               'button',
               { class: `menu-item${this.commit ? '' : ' on'}`, onClick: () => void this.selectCommit(null) },
               h('span', { class: 'menu-check' }, this.commit ? null : icon('check', 12)),
-              h('span', { class: 'grow' }, 'Todos los commits'),
-              h('span', { class: 'xs muted' }, `${this.files.length} archivos`)
+              h('span', { class: 'grow' }, t('diff.allCommits')),
+              h('span', { class: 'xs muted' }, tn(this.files.length, 'diff.filesOne', 'diff.filesOther'))
             ),
             h('div', { class: 'menu-sep' }),
             pr.commits.map((c: PrCommit) =>
@@ -1630,11 +1645,11 @@ export class PrView {
                 }
               }),
               icon('wrap', 13),
-              h('span', { class: 'grow' }, 'Ajustar líneas largas')
+              h('span', { class: 'grow' }, t('diff.wrap'))
             ),
             h('div', { class: 'menu-sep' }),
-            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(true) } }, icon('expand-up', 13), h('span', { class: 'grow' }, 'Colapsar todos')),
-            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(false) } }, icon('expand-down', 13), h('span', { class: 'grow' }, 'Expandir todos'))
+            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(true) } }, icon('expand-up', 13), h('span', { class: 'grow' }, t('diff.collapseAll'))),
+            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(false) } }, icon('expand-down', 13), h('span', { class: 'grow' }, t('diff.expandAll')))
           )
         : null
     replace(
@@ -1643,7 +1658,7 @@ export class PrView {
         'button',
         {
           class: `tb-btn${this.prefs.showTree ? ' on' : ''}`,
-          title: this.prefs.showTree ? 'Ocultar el árbol de archivos' : 'Mostrar el árbol de archivos',
+          title: this.prefs.showTree ? t('diff.hideTree') : t('diff.showTree'),
           onClick: () => {
             this.prefs.showTree = !this.prefs.showTree
             void save(PREFS_KEY, this.prefs)
@@ -1660,7 +1675,7 @@ export class PrView {
             { class: 'pop-anchor', 'data-pop': '' },
             h(
               'button',
-              { class: `tb-btn${this.commit ? ' on' : ''}`, title: 'Ver los cambios de un commit', onClick: () => this.setPop(this.pop === 'commits' ? null : 'commits') },
+              { class: `tb-btn${this.commit ? ' on' : ''}`, title: t('diff.commitPicker'), onClick: () => this.setPop(this.pop === 'commits' ? null : 'commits') },
               icon('commit', 13),
               commit ? h('span', { class: 'ellipsis', style: 'max-width:200px' }, h('span', { class: 'mono' }, commit.oid.slice(0, 7)), ' ', commit.headline) : ['Commits', h('span', { class: 'count' }, pr.commits.length)],
               icon('chevron-down', 11)
@@ -1670,7 +1685,7 @@ export class PrView {
         : null,
       h(
         'span',
-        { class: 'tb-progress', title: `${reviewed} de ${files.length} archivos revisados` },
+        { class: 'tb-progress', title: t('diff.reviewedProgress', { reviewed, total: files.length }) },
         h('span', { class: 'progress' }, h('i', { style: `width:${pct}%` })),
         h('span', { class: 'xs muted' }, `${reviewed}/${files.length}`)
       ),
@@ -1679,32 +1694,32 @@ export class PrView {
       comments.length
         ? h(
             'span',
-            { class: 'tb-group', title: 'Saltar entre comentarios' },
-            h('span', { class: 'tb-label' }, icon('comment', 13), comments.length > 0 && this.commentIdx >= 0 ? `${this.commentIdx + 1}/${comments.length}` : `${comments.length}`, this.compact ? null : ' comentarios'),
-            h('button', { class: 'icon-btn xs', title: 'Comentario anterior', 'aria-label': 'Comentario anterior', onClick: () => this.stepComment(-1) }, icon('chevron-up', 13)),
-            h('button', { class: 'icon-btn xs', title: 'Comentario siguiente', 'aria-label': 'Comentario siguiente', onClick: () => this.stepComment(1) }, icon('chevron-down', 13))
+            { class: 'tb-group', title: t('diff.jumpComments') },
+            h('span', { class: 'tb-label' }, icon('comment', 13), comments.length > 0 && this.commentIdx >= 0 ? `${this.commentIdx + 1}/${comments.length}` : `${comments.length}`, this.compact ? null : t('diff.commentsSuffix')),
+            h('button', { class: 'icon-btn xs', title: t('diff.prevComment'), 'aria-label': t('diff.prevComment'), onClick: () => this.stepComment(-1) }, icon('chevron-up', 13)),
+            h('button', { class: 'icon-btn xs', title: t('diff.nextComment'), 'aria-label': t('diff.nextComment'), onClick: () => this.stepComment(1) }, icon('chevron-down', 13))
           )
         : null,
       h(
         'div',
-        { class: 'seg', role: 'group', 'aria-label': 'Modo del diff' },
+        { class: 'seg', role: 'group', 'aria-label': t('diff.modeAria') },
         h(
           'button',
           {
             class: mode === 'split' ? 'on' : '',
             disabled: !canSplit,
-            title: canSplit ? 'Lado a lado' : 'Hace falta más ancho para ver lado a lado',
+            title: canSplit ? t('diff.splitTitle') : t('diff.splitNarrow'),
             onClick: () => this.setDiffMode('split')
           },
           icon('split', 12),
           this.compact ? null : 'Split'
         ),
-        h('button', { class: mode === 'unified' ? 'on' : '', title: 'Unificado', onClick: () => this.setDiffMode('unified') }, icon('unified', 12), this.compact ? null : 'Unified')
+        h('button', { class: mode === 'unified' ? 'on' : '', title: t('diff.unifiedTitle'), onClick: () => this.setDiffMode('unified') }, icon('unified', 12), this.compact ? null : 'Unified')
       ),
       h(
         'div',
         { class: 'pop-anchor', 'data-pop': '' },
-        h('button', { class: `icon-btn sm${this.pop === 'options' ? ' active' : ''}`, title: 'Opciones del diff', 'aria-label': 'Opciones del diff', onClick: () => this.setPop(this.pop === 'options' ? null : 'options') }, icon('sliders', 14)),
+        h('button', { class: `icon-btn sm${this.pop === 'options' ? ' active' : ''}`, title: t('diff.options'), 'aria-label': t('diff.options'), onClick: () => this.setPop(this.pop === 'options' ? null : 'options') }, icon('sliders', 14)),
         optionsMenu
       )
     )
@@ -1784,7 +1799,7 @@ export class PrView {
               },
               fileIcon(f.path),
               h('span', { class: 'nm' }, n.name),
-              unresolved ? h('span', { class: 'tree-badge', title: `${unresolved} sin resolver` }, icon('comment', 10), unresolved) : null,
+              unresolved ? h('span', { class: 'tree-badge', title: t('diff.unresolved', { n: unresolved }) }, icon('comment', 10), unresolved) : null,
               this.viewed[f.path] ? icon('check', 11, 'c-green') : h('span', { class: 'tree-stat' }, f.additions ? h('span', { class: 'c-add' }, `+${f.additions}`) : null, f.deletions ? h('span', { class: 'c-del' }, `−${f.deletions}`) : null)
             )
           ]
@@ -1838,7 +1853,7 @@ export class PrView {
     return h(
       'div',
       { class: 'file-head' },
-      h('button', { class: 'icon-btn xs', title: collapsed ? 'Expandir' : 'Colapsar', 'aria-label': collapsed ? 'Expandir' : 'Colapsar', 'aria-expanded': collapsed ? 'false' : 'true', onClick: () => this.toggleFile(file.path) }, icon(collapsed ? 'chevron-right' : 'chevron-down', 13)),
+      h('button', { class: 'icon-btn xs', title: collapsed ? t('common.expand') : t('common.collapse'), 'aria-label': collapsed ? t('common.expand') : t('common.collapse'), 'aria-expanded': collapsed ? 'false' : 'true', onClick: () => this.toggleFile(file.path) }, icon(collapsed ? 'chevron-right' : 'chevron-down', 13)),
       fileIcon(file.path),
       h(
         'span',
@@ -1853,24 +1868,24 @@ export class PrView {
             )
           : null
       ),
-      file.status === 'added' ? h('span', { class: 'fstatus c-add' }, 'nuevo') : file.status === 'deleted' ? h('span', { class: 'fstatus c-del' }, 'borrado') : file.status === 'renamed' ? h('span', { class: 'fstatus muted' }, 'renombrado') : null,
+      file.status === 'added' ? h('span', { class: 'fstatus c-add' }, t('dv.statusAdded')) : file.status === 'deleted' ? h('span', { class: 'fstatus c-del' }, t('dv.statusDeleted')) : file.status === 'renamed' ? h('span', { class: 'fstatus muted' }, t('dv.statusRenamed')) : null,
       stat(file.additions, file.deletions),
-      threads.length ? h('span', { class: `badge ${unresolved ? 'tone-pending' : 'tone-success'}`, title: `${unresolved} sin resolver de ${threads.length}` }, icon('comment', 10), threads.length) : null,
-      pendingN ? h('span', { class: 'badge tone-pending', title: 'Comentarios pendientes de la review' }, `${pendingN} pend.`) : null,
+      threads.length ? h('span', { class: `badge ${unresolved ? 'tone-pending' : 'tone-success'}`, title: t('tl.unresolvedOf', { unresolved, total: threads.length }) }, icon('comment', 10), threads.length) : null,
+      pendingN ? h('span', { class: 'badge tone-pending', title: t('diff.pendingTitle') }, t('diff.pendingShort', { n: pendingN })) : null,
       h('span', { class: 'grow' }),
       h(
         'button',
         {
           class: 'btn btn-xs btn-ghost ask-file',
-          title: 'Preguntar al agente sobre este archivo',
+          title: t('diff.askFileTitle'),
           onClick: () => this.askAgent({ kind: 'file', path: file.path })
         },
         icon('agent', 12),
-        this.compact ? null : h('span', { class: 'lbl' }, 'Preguntar al agente')
+        this.compact ? null : h('span', { class: 'lbl' }, t('diff.askAgent'))
       ),
       h(
         'label',
-        { class: `reviewed${reviewed ? ' on' : ''}`, title: 'Marcar como revisado (colapsa el archivo)' },
+        { class: `reviewed${reviewed ? ' on' : ''}`, title: t('diff.markReviewed') },
         h('input', { type: 'checkbox', checked: reviewed, onChange: (e: Event) => this.setViewed(file.path, (e.target as HTMLInputElement).checked) }),
         'Reviewed'
       )

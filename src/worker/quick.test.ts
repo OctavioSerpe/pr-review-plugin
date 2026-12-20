@@ -2,6 +2,7 @@
 // branch PR lookup and its cache, and what the status bar item says.
 import { assert, test } from 'orca/testing'
 import type { ChecksSummary } from '../protocol.ts'
+import { setLang } from '../shared/i18n.ts'
 import type { RunOptions } from './exec.ts'
 import {
   BRANCH_PR_TTL_MS,
@@ -125,6 +126,7 @@ const branchPr = (extra: Partial<BranchPr> = {}): BranchPr => ({
 })
 
 test('the status bar item shows an open PR with a tone from its checks, and hides otherwise', () => {
+  setLang('es')
   assert.equal(statusTone(branchPr()), 'success')
   assert.equal(statusTone(branchPr({ checks: checks('failure', { total: 3, failed: 1, passed: 2 }) })), 'danger')
   assert.equal(statusTone(branchPr({ checks: checks('pending', { total: 3, pending: 1, passed: 2 }) })), 'warning')
@@ -148,6 +150,13 @@ test('the status bar item shows an open PR with a tone from its checks, and hide
   assert.deepEqual(statusUpdate(null), { id: 'current-pr', visible: false })
   assert.deepEqual(statusUpdate(branchPr({ state: 'MERGED' })), { id: 'current-pr', visible: false })
   assert.deepEqual(statusUpdate(branchPr({ state: 'CLOSED' })), { id: 'current-pr', visible: false })
+
+  // In English (any Orca language but Spanish).
+  setLang('en')
+  assert.equal(checksLine(checks('none')), 'No checks')
+  assert.equal(checksLine(checks('success', { total: 7, passed: 7 })), 'Checks passing (7/7)')
+  assert.equal(checksLine(checks('failure', { total: 4, failed: 1, pending: 1, passed: 2 })), 'Checks: 1 failing, 1 in progress, 2 passing of 4')
+  assert.equal(statusUpdate(branchPr()).tooltip, 'octo/demo#7: Add feature\nChecks passing (3/3)\nClick to open it in PR Review')
 })
 
 test('a branch PR lookup is cached for 30 s per workspace and branch', async () => {

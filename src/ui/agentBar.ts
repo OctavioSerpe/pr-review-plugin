@@ -3,6 +3,7 @@
 // effort slider. Agents are the CLIs the worker found on this host; models come from each CLI.
 import type { AgentChoice, AgentId, AgentInfo, AgentModel } from '../protocol.ts'
 import { errorText, load, request, save } from './bridge.ts'
+import { t } from '../shared/i18n.ts'
 import { h, icon, replace } from './dom.ts'
 import {
   AGENT_PREFS_KEY,
@@ -140,20 +141,20 @@ export class AgentBar {
     this.search = h('input', {
       class: 'ap-search-input',
       type: 'text',
-      placeholder: 'Search all models and agents...',
+      placeholder: t('ag.searchPlaceholder'),
       spellcheck: 'false',
       autocomplete: 'off',
-      'aria-label': 'Buscar modelos y agentes',
+      'aria-label': t('ag.searchAria'),
       'aria-controls': 'ap-list',
       onInput: () => this.onQuery(),
       onKeyDown: (e: KeyboardEvent) => this.onSearchKey(e)
     }) as HTMLInputElement
-    this.rail = h('div', { class: 'ap-rail', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': 'Agentes' })
-    this.list = h('div', { class: 'ap-list', id: 'ap-list', role: 'listbox', 'aria-label': 'Modelos' })
+    this.rail = h('div', { class: 'ap-rail', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': t('ag.agents') })
+    this.list = h('div', { class: 'ap-list', id: 'ap-list', role: 'listbox', 'aria-label': t('ag.models') })
     this.foot = h('div', { class: 'ap-foot' })
     this.pop = h(
       'div',
-      { class: 'ap-pop', role: 'dialog', 'aria-label': 'Agente, modelo y effort', hidden: true },
+      { class: 'ap-pop', role: 'dialog', 'aria-label': t('ag.popAria'), hidden: true },
       h('div', { class: 'ap-search' }, icon('search', 14, 'ap-search-ico'), this.search),
       h('div', { class: 'ap-body' }, this.rail, this.list),
       this.foot
@@ -250,35 +251,35 @@ export class AgentBar {
   // ------------------------------------------------------------------ trigger
 
   private renderTrigger(): void {
-    const t = this.trigger
-    t.disabled = this.disabled || !this.detected
-    t.classList.toggle('open', this.isOpen)
-    t.setAttribute('aria-expanded', this.isOpen ? 'true' : 'false')
+    const btn = this.trigger
+    btn.disabled = this.disabled || !this.detected
+    btn.classList.toggle('open', this.isOpen)
+    btn.setAttribute('aria-expanded', this.isOpen ? 'true' : 'false')
     if (!this.detected) {
-      replace(t, h('span', { class: 'spinner sm' }), h('span', { class: 'ap-t-model dim' }, 'Detectando agentes…'))
-      t.title = ''
+      replace(btn, h('span', { class: 'spinner sm' }), h('span', { class: 'ap-t-model dim' }, t('ag.detecting')))
+      btn.title = ''
       return
     }
     const c = this.choice()
     if (!c) {
-      t.classList.add('warn')
-      replace(t, icon('warning', 12), h('span', { class: 'ap-t-model' }, 'Sin agentes'), icon('refresh', 11, 'ap-t-chev'))
-      t.title = this.detectError ?? 'No se encontró claude, codex, agy ni devin en este equipo. Clic para volver a detectar.'
-      t.onclick = () => void this.detect(true)
+      btn.classList.add('warn')
+      replace(btn, icon('warning', 12), h('span', { class: 'ap-t-model' }, t('ag.none')), icon('refresh', 11, 'ap-t-chev'))
+      btn.title = this.detectError ?? t('ag.noneTitle')
+      btn.onclick = () => void this.detect(true)
       return
     }
-    t.classList.remove('warn')
-    t.onclick = null
+    btn.classList.remove('warn')
+    btn.onclick = null
     const listed = c.model ? this.models[c.agent]?.find((m) => m.id === c.model) : undefined
     const model = listed?.label ?? c.model ?? 'Default'
     replace(
-      t,
+      btn,
       agentGlyph(c.agent, 14),
       h('span', { class: `ap-t-model${c.model ? '' : ' dim'}` }, model),
       c.effort ? h('span', { class: 'ap-t-effort' }, `· ${shortEffort(c.effort)}`) : null,
       icon('chevron-down', 10, 'ap-t-chev')
     )
-    t.title = `${choiceLabel(c, this.agents, this.models)} · cambiar agente, modelo y effort (⌘/Ctrl + .)`
+    btn.title = t('ag.triggerTitle', { choice: choiceLabel(c, this.agents, this.models) })
   }
 
   // ------------------------------------------------------------------ popover
@@ -345,7 +346,7 @@ export class AgentBar {
               class: `ap-rail-btn${a.id === this.view && !this.query ? ' on' : ''}${a.id === current ? ' current' : ''}`,
               role: 'tab',
               'aria-selected': a.id === this.view ? 'true' : 'false',
-              title: `${a.label}${a.resumable ? '' : ' (sin sesión: cada mensaje lleva el chat)'}`,
+              title: `${a.label}${a.resumable ? '' : t('ag.noSession')}`,
               'aria-label': a.label,
               onMouseDown: (e: Event) => e.preventDefault(),
               onClick: () => this.setView(a.id)
@@ -357,8 +358,8 @@ export class AgentBar {
         'button',
         {
           class: 'ap-rail-btn subtle',
-          title: 'Volver a detectar agentes y modelos',
-          'aria-label': 'Volver a detectar',
+          title: t('ag.redetectTitle'),
+          'aria-label': t('ag.redetect'),
           onMouseDown: (e: Event) => e.preventDefault(),
           onClick: () => {
             void this.detect(true)
@@ -405,8 +406,8 @@ export class AgentBar {
     if (searching) {
       this.rows = searchRows(this.agents, this.models, this.query)
       const pending = this.agents.filter((a) => a.available && this.loading.has(a.id)).map((a) => a.label)
-      if (this.rows.length === 0 && pending.length === 0) out.push(h('div', { class: 'ap-empty' }, 'Ningún agente ni modelo coincide.'))
-      if (pending.length > 0) out.push(h('div', { class: 'ap-note' }, h('span', { class: 'spinner sm' }), `Cargando modelos de ${pending.join(', ')}…`))
+      if (this.rows.length === 0 && pending.length === 0) out.push(h('div', { class: 'ap-empty' }, t('ag.noMatch')))
+      if (pending.length > 0) out.push(h('div', { class: 'ap-note' }, h('span', { class: 'spinner sm' }), t('ag.loadingFrom', { agents: pending.join(', ') })))
     } else if (view) {
       const models = this.models[view.id]
       const stored = this.prefs.model[view.id] ?? null
@@ -416,8 +417,8 @@ export class AgentBar {
         this.rows.push({ agent: view.id, agentLabel: view.label, model: { id: stored, label: stored, efforts: [...view.efforts] }, label: stored })
       }
       this.rows.push({ custom: true, agent: view.id })
-      if (this.loading.has(view.id) && !models) out.push(h('div', { class: 'ap-note' }, h('span', { class: 'spinner sm' }), 'Consultando modelos…'))
-      else if (this.modelErrors[view.id]) out.push(h('div', { class: 'ap-note warn', title: this.modelErrors[view.id] }, icon('warning', 11), 'No se pudo listar los modelos de la CLI.'))
+      if (this.loading.has(view.id) && !models) out.push(h('div', { class: 'ap-note' }, h('span', { class: 'spinner sm' }), t('ag.fetching')))
+      else if (this.modelErrors[view.id]) out.push(h('div', { class: 'ap-note warn', title: this.modelErrors[view.id] }, icon('warning', 11), t('ag.listFailed')))
     } else {
       this.rows = []
     }
@@ -437,7 +438,7 @@ export class AgentBar {
         const input = h('input', {
           class: 'ap-custom-input',
           type: 'text',
-          placeholder: 'id del modelo (ej. gpt-6.2-sol) y Enter',
+          placeholder: t('ag.customPlaceholder'),
           spellcheck: 'false',
           onKeyDown: (e: KeyboardEvent) => {
             if (e.key === 'Enter') {
@@ -469,7 +470,7 @@ export class AgentBar {
           onClick: () => this.choose(i)
         },
         icon('sliders', 13, 'ap-row-ico'),
-        h('span', { class: 'ap-row-label' }, 'Personalizado…')
+        h('span', { class: 'ap-row-label' }, t('ag.custom'))
       )
     }
     const current = this.isCurrent(row)
@@ -481,7 +482,7 @@ export class AgentBar {
         id: `ap-row-${i}`,
         'aria-selected': current ? 'true' : 'false',
         'data-i': String(i),
-        title: row.model ? `${row.agentLabel} · ${row.model.id}` : `${row.agentLabel}: el modelo predeterminado de la CLI`,
+        title: row.model ? `${row.agentLabel} · ${row.model.id}` : t('ag.defaultModel', { agent: row.agentLabel }),
         onMouseDown: (e: Event) => e.preventDefault(),
         onMouseMove: () => this.hover(i),
         onClick: () => this.choose(i)
@@ -582,7 +583,7 @@ export class AgentBar {
       'button',
       {
         class: `ap-eff-label${target.effort ? '' : ' auto'}`,
-        title: target.effort ? 'Volver al effort por defecto de la CLI' : 'Effort por defecto de la CLI: elegí un nivel en la barra',
+        title: target.effort ? t('ag.effortReset') : t('ag.effortAuto'),
         onMouseDown: (e: Event) => e.preventDefault(),
         onClick: () => this.setEffort(target.agent.id, null)
       },
@@ -602,7 +603,7 @@ export class AgentBar {
         class: `ap-slider${target.effort ? '' : ' auto'}`,
         role: 'slider',
         tabindex: '0',
-        'aria-label': `Effort de ${target.agent.label}`,
+        'aria-label': t('ag.effortOf', { agent: target.agent.label }),
         'aria-valuemin': '0',
         'aria-valuemax': String(n - 1)
       },
@@ -666,8 +667,8 @@ export class AgentBar {
 
   private noEffortText(agent: AgentInfo): string {
     const withLevels = (this.models[agent.id] ?? []).some((m) => m.efforts.length > 0)
-    if (!this.prefs.model[agent.id] && withLevels) return `${agent.label} lleva el effort en el modelo: elegí uno de la lista`
-    return 'Este modelo no tiene niveles de effort'
+    if (!this.prefs.model[agent.id] && withLevels) return t('ag.effortInModel', { agent: agent.label })
+    return t('ag.noEffort')
   }
 
   private setEffort(agent: AgentId, effort: string | null, rerender = true): void {

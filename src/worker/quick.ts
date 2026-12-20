@@ -2,6 +2,7 @@
 // item that shows that PR. The pure parts (which workspace gets the tab, what the item says) are
 // exported for tests; the rest runs `gh` and the clipboard tools through the worker's Runner.
 import type { ChecksSummary } from '../protocol.ts'
+import { t } from '../shared/i18n.ts'
 import { repoSlug, type RepoRef } from '../shared/keys.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type Runner } from './exec.ts'
@@ -43,8 +44,8 @@ export async function readClipboard(
   }
   throw new CommandError(
     platform === 'linux'
-      ? 'No se pudo leer el portapapeles. Instalá wl-clipboard (Wayland), xclip o xsel.'
-      : `No se pudo leer el portapapeles (${tried.join(', ')}).`,
+      ? t('w.clipboardLinux')
+      : t('w.clipboardTried', { tools: tried.join(', ') }),
     { code: 'unavailable' }
   )
 }
@@ -205,13 +206,13 @@ export function statusTone(pr: Pick<BranchPr, 'isDraft' | 'checks'>): StatusTone
 }
 
 export function checksLine(checks: ChecksSummary): string {
-  if (checks.total === 0) return 'Sin checks'
-  if (checks.state === 'success') return `Checks en verde (${checks.passed}/${checks.total})`
+  if (checks.total === 0) return t('w.checksNone')
+  if (checks.state === 'success') return t('w.checksGreen', { passed: checks.passed, total: checks.total })
   const parts: string[] = []
-  if (checks.failed) parts.push(`${checks.failed} fallando`)
-  if (checks.pending) parts.push(`${checks.pending} en curso`)
-  if (checks.passed) parts.push(`${checks.passed} en verde`)
-  return `Checks: ${parts.join(', ')} de ${checks.total}`
+  if (checks.failed) parts.push(t('w.checksFailing', { n: checks.failed }))
+  if (checks.pending) parts.push(t('w.checksPending', { n: checks.pending }))
+  if (checks.passed) parts.push(t('w.checksPassed', { n: checks.passed }))
+  return t('w.checksSummary', { parts: parts.join(', '), total: checks.total })
 }
 
 /** What `statusBar.update` gets for a branch's PR, or the hide call when it has no open PR. */
@@ -227,7 +228,7 @@ export function statusUpdate(pr: BranchPr | null): {
   const lines = [
     `${pr.repo}#${pr.number}: ${title}`,
     `${pr.isDraft ? 'Draft · ' : ''}${checksLine(pr.checks)}`,
-    'Click para abrirlo en PR Review'
+    t('w.statusClick')
   ]
   return { id: STATUS_ITEM_ID, text: `PR #${pr.number}`, tone: statusTone(pr), tooltip: lines.join('\n'), visible: true }
 }

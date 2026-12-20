@@ -8,7 +8,7 @@ Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Li
 orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
-The interface text is currently in Spanish. The screenshots show a made-up repository and people.
+The interface follows Orca's language: Spanish when Orca is in Spanish, English otherwise. The screenshots show a made-up repository and people.
 
 ## Unified Multi-Agent Chat & Model/Effort Switcher (`Cmd+J` / `Cmd+.`)
 

@@ -15,6 +15,7 @@ import {
   prettyModel
 } from './agents.ts'
 import type { AgentId } from '../protocol.ts'
+import { setLang } from '../shared/i18n.ts'
 import { agyActivity, createAgyParser, createCodexParser, createTextParser, unwrapShell, type StreamEvent } from './streams.ts'
 
 const CODEX_MODELS = JSON.stringify({
@@ -155,6 +156,7 @@ function feed(parser: { push(c: string): StreamEvent[]; end(): StreamEvent[] }, 
 }
 
 test('codex events become session, activity, text and result', () => {
+  setLang('es')
   const events = feed(createCodexParser(), [
     '{"type":"thread.started","thread_id":"th-1"}',
     '{"type":"turn.started"}',
@@ -179,6 +181,7 @@ test('codex events become session, activity, text and result', () => {
 })
 
 test('antigravity steps become session, model, activity, text and result', () => {
+  setLang('es')
   const events = feed(createAgyParser(), [
     '{"event":"init","conversation_id":"c-1","init":{"model":"gemini-4-neon"}}',
     '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}',
@@ -202,6 +205,10 @@ test('antigravity steps become session, model, activity, text and result', () =>
   assert.deepEqual(failed, [{ kind: 'result', text: 'quota exceeded', isError: true, sessionId: null }])
   assert.equal(agyActivity('run_command', "{'CommandLine': 'npm test'}"), 'Ejecutando npm test')
   assert.equal(agyActivity('', ''), 'Usando una herramienta')
+  setLang('en')
+  assert.equal(agyActivity('run_command', "{'CommandLine': 'npm test'}"), 'Running npm test')
+  assert.equal(agyActivity('list_dir', ''), 'Exploring files')
+  assert.equal(agyActivity('', ''), 'Using a tool')
 })
 
 test('plain text output streams as is, without terminal escapes', () => {

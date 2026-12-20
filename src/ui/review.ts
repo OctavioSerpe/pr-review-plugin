@@ -1,6 +1,7 @@
 // Review logic the frames use, kept free of DOM so it is unit-tested: where threads attach in a
 // diff, what a line comments on, pending comments to API input, code for "ask the agent".
 import type { DiffHunk, DiffLine } from '../shared/diff.ts'
+import { t } from '../shared/i18n.ts'
 import type {
   CodeSelection,
   DiffSide,
@@ -420,16 +421,16 @@ export function branchState(pr: { state: string; mergeable: string; mergeStateSt
   if (pr.state !== 'OPEN') return null
   if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return { label: 'Conflicts', tone: 'failure' }
   if (pr.mergeStateStatus === 'BEHIND') return { label: 'Behind', tone: 'pending' }
-  if (pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN' || !pr.mergeStateStatus) return { label: 'Comprobando…', tone: 'muted' }
+  if (pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN' || !pr.mergeStateStatus) return { label: t('rv.checking'), tone: 'muted' }
   return { label: 'Up to date', tone: 'success' }
 }
 
 /** Why the merge button is off, or null when it can merge. */
 export function mergeBlockReason(pr: { state: string; isDraft: boolean; mergeable: string; mergeStateStatus: string }): string | null {
-  if (pr.state === 'MERGED') return 'El PR ya está mergeado.'
-  if (pr.state === 'CLOSED') return 'El PR está cerrado.'
-  if (pr.isDraft) return 'Es un draft: marcalo como listo para review antes de mergear.'
-  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return 'Tiene conflictos con la rama base.'
+  if (pr.state === 'MERGED') return t('rv.blockMerged')
+  if (pr.state === 'CLOSED') return t('rv.blockClosed')
+  if (pr.isDraft) return t('rv.blockDraft')
+  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return t('rv.blockConflicts')
   return null
 }
 
@@ -475,7 +476,7 @@ export function prWebUrl(repo: string, number: number): string {
  */
 export function commentPreview(body: string, max = 140): string {
   const text = body
-    .replace(/```suggestion[^\n]*\n[\s\S]*?(?:```|$)/g, ' [sugerencia] ')
+    .replace(/```suggestion[^\n]*\n[\s\S]*?(?:```|$)/g, ` ${t('md.suggestionTag')} `)
     .replace(/```[^\n]*\n([\s\S]*?)(?:```|$)/g, ' $1 ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')

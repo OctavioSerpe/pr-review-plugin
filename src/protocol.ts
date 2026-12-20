@@ -281,6 +281,9 @@ export interface AgentWorkspace {
 
 declare module 'orca' {
   interface PluginRequests {
+    /** A frame reports Orca's UI language (`orca.locale`), so the worker's notifications, errors
+     *  and status bar text use it too. */
+    'app.locale': { input: { locale: string }; output: { lang: 'en' | 'es' } }
     /** Focused workspace's repo, Orca's projects and recent repos. */
     'repo.context': { output: RepoContext }
     /** Remembers a repo the user picked or typed. */

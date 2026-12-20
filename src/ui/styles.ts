@@ -426,6 +426,8 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .list-foot { white-space: nowrap; }
 .follow { font-size: 11px; color: var(--muted-fg); display: inline-flex; align-items: center; gap: 3px; }
 .follow.on { color: var(--primary); }
+.follow-short { display: none; }
+@media (max-width: 300px) { .follow-long { display: none; } .follow-short { display: inline; } }
 .list-body { flex: 1; overflow: auto; min-height: 0; }
 .pr-row { display: flex; gap: 9px; padding: 9px 10px; border-bottom: 1px solid var(--line); cursor: pointer; position: relative; }
 .pr-row:hover { background: var(--surface); }
@@ -443,7 +445,7 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .prv-top { flex: none; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--line); min-width: 0; }
 .top-title { font-weight: 560; font-size: 13.5px; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -0.005em; }
 .top-ref { font-size: 11.5px; color: var(--muted-fg); white-space: nowrap; flex: none; }
-.prv-nav { flex: none; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--line); min-width: 0; }
+.prv-nav { flex: none; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 7px 12px 7px 14px; border-bottom: 1px solid var(--line); min-width: 0; }
 .pill-tabs { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 2px; gap: 2px; flex: none; }
 .pill-tab { height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-fg); cursor: pointer; font-weight: 500; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }
 .pill-tab:hover { color: var(--fg); }
@@ -570,13 +572,15 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 
 /* ---------------- Diff tab ---------------- */
 .diff-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.diff-toolbar { flex: none; height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.diff-toolbar { flex: none; min-height: 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 7px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
 .tb-btn { height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted-fg); display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; cursor: pointer; white-space: nowrap; min-width: 0; }
 .tb-btn:hover { background: var(--surface-2); color: var(--fg); }
 .tb-btn.on { color: var(--fg); background: var(--surface-2); }
 .tb-progress { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
 .progress { height: 4px; width: 64px; background: var(--surface-3); border-radius: 3px; overflow: hidden; display: inline-block; }
 .progress > i { display: block; height: 100%; background: var(--green); border-radius: 3px; transition: width .2s; }
+/* Narrow panels keep the count ("1/4") and drop the bar, so the toolbar fits on one line at 520px. */
+@media (max-width: 560px) { .tb-progress .progress { display: none; } }
 .tb-group { display: inline-flex; align-items: center; gap: 1px; margin-right: 4px; }
 .tb-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted-fg); padding: 0 4px; white-space: nowrap; }
 .diff-body { flex: 1; display: flex; min-height: 0; }

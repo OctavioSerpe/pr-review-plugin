@@ -3,6 +3,7 @@
 // attributes ever emitted are ones this file builds (links carry a validated `data-href`; frames
 // open them through `orca.shell.openExternal`). Images never load: frames have no network.
 // Pure string code, so it runs (and is tested) in Node.
+import { t } from '../shared/i18n.ts'
 import { highlightBlock, languageFor, languageForTag, renderTokens, tokenizeLines } from './highlight.ts'
 
 const PH = '\u0000'
@@ -29,8 +30,8 @@ function suggestionHtml(code: string): string {
       .join('')
   }
   const base = options.suggestionBase
-  const body = (base !== null && base !== undefined ? lines('del', base) : '') + (code ? lines('add', code) : '<div class="sg-line sg-empty">(borra estas líneas)</div>')
-  return `<div class="md-suggestion"><div class="md-suggestion-head">Cambio sugerido</div><div class="sg">${body}</div></div>`
+  const body = (base !== null && base !== undefined ? lines('del', base) : '') + (code ? lines('add', code) : `<div class="sg-line sg-empty">${escapeHtml(t('md.deletesLines'))}</div>`)
+  return `<div class="md-suggestion"><div class="md-suggestion-head">${escapeHtml(t('md.suggested'))}</div><div class="sg">${body}</div></div>`
 }
 
 export function escapeHtml(text: string): string {
@@ -131,7 +132,7 @@ function linkHtml(url: string, inner: string): string {
 }
 
 function imageHtml(alt: string, url: string | null): string {
-  const label = `<span class="md-img">🖼 ${escapeHtml(alt || 'imagen')}</span>`
+  const label = `<span class="md-img">🖼 ${escapeHtml(alt || t('md.image'))}</span>`
   return url ? linkHtml(url, label) : label
 }
 

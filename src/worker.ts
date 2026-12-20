@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentChoice, AgentId, ChatAttachment, DiffFileWire, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
 import { parseDiff } from './shared/diff.ts'
+import { intlLocale, lang, resolveLang, setLang, t, workerLocale, type MessageKey } from './shared/i18n.ts'
 import { chatKey, findPrRef, parseRepoSlug, prKey, repoSlug, sameRepo, type RepoRef } from './shared/keys.ts'
 import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
 import { ChatManager } from './worker/chat.ts'
@@ -28,10 +29,15 @@ export interface WorkerDeps {
   statusBar?: boolean
   /** Wait after a workspace event before the status bar looks up the branch (tests shorten it). */
   statusDelayMs?: number
+  /** The language until a frame reports Orca's (tests); otherwise the last one reported, else the
+   *  system's. */
+  locale?: string
 }
 
 /** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
 export const PENDING_OPEN_KEY = 'pendingOpen'
+/** Orca's UI language as a frame last reported it: the worker has no locale of its own. */
+export const LOCALE_KEY = 'prefs:locale'
 /** While a PR is in the status bar, how often its checks are looked at again. */
 const STATUS_POLL_MS = 120_000
 
@@ -56,28 +62,34 @@ function fail(code: string, message: string): never {
 
 function refOf(input: { repo?: unknown } | undefined): RepoRef {
   const ref = typeof input?.repo === 'string' ? parseRepoSlug(input.repo) : null
-  if (!ref) fail('invalid_params', `Repositorio inválido: ${String(input?.repo ?? '')}. Usá owner/repo.`)
+  if (!ref) fail('invalid_params', t('w.badRepo', { repo: String(input?.repo ?? '') }))
   return ref
 }
 
 function numberOf(input: { number?: unknown } | undefined): number {
   const n = input?.number
-  if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) fail('invalid_params', 'Número de PR inválido.')
+  if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) fail('invalid_params', t('w.badNumber'))
   return n
 }
 
-function textOf(value: unknown, what: string, max = 65_000): string {
-  if (typeof value !== 'string' || !value.trim()) fail('invalid_params', `${what} está vacío.`)
-  if (value.length > max) fail('invalid_params', `${what} es demasiado largo.`)
+const TEXT_ERRORS: Record<'comment' | 'reply' | 'message', [empty: MessageKey, tooLong: MessageKey]> = {
+  comment: ['w.commentEmpty', 'w.commentTooLong'],
+  reply: ['w.replyEmpty', 'w.replyTooLong'],
+  message: ['w.messageEmpty', 'w.messageTooLong']
+}
+
+function textOf(value: unknown, what: keyof typeof TEXT_ERRORS, max = 65_000): string {
+  if (typeof value !== 'string' || !value.trim()) fail('invalid_params', t(TEXT_ERRORS[what][0]))
+  if (value.length > max) fail('invalid_params', t(TEXT_ERRORS[what][1]))
   return value
 }
 
 function validComment(c: InlineCommentInput): InlineCommentInput {
-  if (!c || typeof c.path !== 'string' || !c.path) fail('invalid_params', 'Comentario sin archivo.')
-  if (!Number.isInteger(c.line) || c.line <= 0) fail('invalid_params', `Línea inválida en ${c.path}.`)
-  if (c.side !== 'LEFT' && c.side !== 'RIGHT') fail('invalid_params', 'Lado del diff inválido.')
+  if (!c || typeof c.path !== 'string' || !c.path) fail('invalid_params', t('w.commentNoFile'))
+  if (!Number.isInteger(c.line) || c.line <= 0) fail('invalid_params', t('w.badLine', { path: c.path }))
+  if (c.side !== 'LEFT' && c.side !== 'RIGHT') fail('invalid_params', t('w.badSide'))
   if (c.startLine !== undefined && (!Number.isInteger(c.startLine) || c.startLine <= 0)) {
-    fail('invalid_params', `Rango inválido en ${c.path}.`)
+    fail('invalid_params', t('w.badRange', { path: c.path }))
   }
   const startSide = c.startSide === 'LEFT' ? 'LEFT' : c.startSide === 'RIGHT' ? 'RIGHT' : c.side
   const isRange = c.startLine !== undefined && (c.startLine !== c.line || startSide !== c.side)
@@ -85,7 +97,7 @@ function validComment(c: InlineCommentInput): InlineCommentInput {
     path: c.path,
     line: c.line,
     side: c.side,
-    body: textOf(c.body, 'El comentario'),
+    body: textOf(c.body, 'comment'),
     ...(isRange ? { startLine: c.startLine, startSide } : {})
   }
 }
@@ -158,6 +170,22 @@ export function diffPage(files: DiffFileWire[], cursor: number, budget = DIFF_PA
 }
 
 export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose(): void } {
+  // Language: the system's for now; the one a frame reported last time once storage answers, and
+  // whatever a frame reports from then on (`app.locale`).
+  let localeReported = false
+  setLang(resolveLang(deps.locale ?? workerLocale({ intl: intlLocale(), env: process.env })))
+  if (deps.locale === undefined) {
+    void orca.storage
+      .get(LOCALE_KEY)
+      .then((stored) => {
+        if (localeReported || typeof stored !== 'string' || resolveLang(stored) === lang()) return
+        setLang(resolveLang(stored))
+        lastStatus = '' // in case the status bar already showed the system language
+        scheduleStatus()
+      })
+      .catch(() => undefined)
+  }
+
   const resolve = deps.resolve ?? resolveBinary
   const setting = async (key: string): Promise<string | null> => {
     try {
@@ -239,7 +267,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       repoIds = new Set(local.filter((_, i) => sameRepo(remotes[i], ref)).map((r) => r.id))
     }
     const pick = pickWorkspace({ rows, repoIds, focusedId: focused?.id ?? null, prefer: extra.prefer })
-    if (!pick) return { opened: false, noWorkspace: true, reason: 'No hay ningún workspace local abierto en Orca.' }
+    if (!pick) return { opened: false, noWorkspace: true, reason: t('w.noLocalWorkspace') }
     const gitBin = await git().catch(() => null)
     const pointer = await writePointer({
       run: deps.run,
@@ -260,7 +288,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       try {
         await orca.host.call('editor.open', { workspaceId: pick.row.id, path: pointer.absPath })
       } catch {
-        return { opened: false, reason: `No se pudo abrir la pestaña: ${(first as Error).message}`, path: pointer.relPath }
+        return { opened: false, reason: t('w.tabFailed', { error: (first as Error).message }), path: pointer.relPath }
       }
     }
     return { opened: true, path: pointer.relPath, workspaceId: pick.row.id, via: pick.reason }
@@ -341,15 +369,15 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       text = await readClipboard(deps.run, deps.platform ?? process.platform, process.env)
     } catch (error) {
       const message = (error as Error).message
-      return { found: null, title: 'No se pudo leer el portapapeles', body: message, reason: message }
+      return { found: null, title: t('w.clipboardReadTitle'), body: message, reason: message }
     }
     const found = findPrRef(text)
     if (found) return { found }
     return {
       found: null,
-      title: 'No hay un link de PR en el portapapeles',
-      body: 'Copiá un link como https://github.com/owner/repo/pull/123 (o owner/repo#123) y probá de nuevo.',
-      reason: 'No hay un link de PR en el portapapeles.'
+      title: t('w.clipboardNoPrTitle'),
+      body: t('w.clipboardNoPrBody'),
+      reason: t('w.clipboardNoPr')
     }
   }
 
@@ -366,13 +394,13 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     const out = await openPrTab(found.ref, found.number, { prefer: 'repo' }).catch(
       (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
     )
-    if (out.opened) return `${label} abierto en PR Review.`
+    if (out.opened) return t('w.opened', { pr: label })
     if (out.noWorkspace) {
       await handToPanel(slug, found.number)
-      notify('No hay un workspace abierto en Orca', `Abrí un proyecto para ver ${label} en una pestaña. Mientras tanto, el panel PR Review lo muestra.`)
+      notify(t('w.noWorkspaceTitle'), t('w.noWorkspaceBody', { pr: label }))
       return out.reason
     }
-    notify(`No se pudo abrir ${label}`, out.reason)
+    notify(t('w.openFailedTitle', { pr: label }), out.reason)
     return out.reason
   }
 
@@ -382,30 +410,44 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return `${title}. ${body}`
     }
     const row = await repos.focused().catch(() => null)
-    if (!row) return fail('No hay un workspace activo', 'Elegí un workspace en Orca y probá de nuevo.')
-    if (!isLocal(row)) return fail('El workspace activo no es local', 'PR Review busca la rama en checkouts de esta máquina.')
+    if (!row) return fail(t('w.noActiveTitle'), t('w.noActiveBody'))
+    if (!isLocal(row)) return fail(t('w.notLocalTitle'), t('w.notLocalBody'))
     const branch = usableBranch(row.branch)
-    if (!branch) return fail('El workspace no está en una rama', `${row.name} no tiene una rama activa (¿HEAD separado?).`)
+    if (!branch) return fail(t('w.noBranchTitle'), t('w.noBranchBody', { name: row.name }))
     const ref = await repos.remoteOf(row.path)
-    if (!ref) return fail('El workspace no tiene un remoto de GitHub', `No encontré un remoto de GitHub en ${row.name}.`)
+    if (!ref) return fail(t('w.noRemoteTitle'), t('w.noRemoteBody', { name: row.name }))
     const slug = repoSlug(ref)
     let pr: BranchPr | null
     try {
       pr = await branchPrs.lookup(row.id, ref, branch, true)
     } catch (error) {
-      return fail('No se pudo buscar el PR de la rama', (error as Error).message)
+      return fail(t('w.lookupFailedTitle'), (error as Error).message)
     }
     statusSeq++ // this answer is fresher than any lookup still running
     await applyStatus(pr)
-    if (!pr) return fail(`La rama ${branch} no tiene PR`, `Crealo con \`gh pr create\` o desde GitHub (${slug}).`)
+    if (!pr) return fail(t('w.noPrTitle', { branch }), t('w.noPrBody', { repo: slug }))
     const out = await openPrTab(ref, pr.number, { title: pr.title, url: pr.url, prefer: 'focused' }).catch(
       (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
     )
-    if (out.opened) return `${slug}#${pr.number} abierto en PR Review.`
-    return fail(`No se pudo abrir ${slug}#${pr.number}`, out.reason)
+    if (out.opened) return t('w.opened', { pr: `${slug}#${pr.number}` })
+    return fail(t('w.openFailedTitle', { pr: `${slug}#${pr.number}` }), out.reason)
   }
 
   const disposables = [
+    orca.panels.handle('app.locale', async (input) => {
+      const locale = typeof input?.locale === 'string' ? input.locale.trim().slice(0, 64) : ''
+      if (!locale) return { lang: lang() }
+      localeReported = true
+      const next = resolveLang(locale)
+      if (next !== lang()) {
+        setLang(next)
+        lastStatus = '' // the status bar tooltip is worded in the old language
+        scheduleStatus()
+      }
+      void orca.storage.set(LOCALE_KEY, locale).catch(() => undefined)
+      return { lang: next }
+    }),
+
     // The panel's clipboard button: the panel opens the PR itself and shows its own messages.
     orca.panels.handle('clipboard.prRef', async () => {
       const clip = await clipboardPr()
@@ -446,7 +488,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       const number = numberOf(input)
       const commit = input.commit === undefined || input.commit === '' ? undefined : input.commit
-      if (commit !== undefined && (typeof commit !== 'string' || !SHA_RE.test(commit))) fail('invalid_params', 'Commit inválido.')
+      if (commit !== undefined && (typeof commit !== 'string' || !SHA_RE.test(commit))) fail('invalid_params', t('w.badCommit'))
       const cursor = typeof input.cursor === 'number' && input.cursor > 0 ? Math.floor(input.cursor) : 0
       // The first page refetches when asked (or stale); later pages read the same snapshot.
       // A commit's diff never changes, so it is kept for the worker's life.
@@ -458,8 +500,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
     orca.panels.handle('pr.file', async (input, { signal }) => {
       const ref = refOf(input)
-      if (typeof input.ref !== 'string' || !SHA_RE.test(input.ref)) fail('invalid_params', 'Commit inválido.')
-      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', 'Archivo inválido.')
+      if (typeof input.ref !== 'string' || !SHA_RE.test(input.ref)) fail('invalid_params', t('w.badCommit'))
+      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', t('w.badFile'))
       const text = await github.fileAt(ref, input.path, input.ref, signal)
       return text.length > FILE_MAX_CHARS
         ? { text: text.slice(0, FILE_MAX_CHARS), truncated: true }
@@ -469,7 +511,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('pr.merge', async (input) => {
       const ref = refOf(input)
       const number = numberOf(input)
-      if (!MERGE_METHODS.includes(input.method)) fail('invalid_params', 'Método de merge inválido.')
+      if (!MERGE_METHODS.includes(input.method)) fail('invalid_params', t('w.badMergeMethod'))
       const headOid = typeof input.headOid === 'string' && SHA_RE.test(input.headOid) ? input.headOid : undefined
       const body = typeof input.body === 'string' ? input.body.slice(0, 65_000) : undefined
       await github.merge(ref, number, {
@@ -481,7 +523,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       })
       invalidate(ref, number)
       diffCache.delete(prKey(repoSlug(ref), number))
-      notify('PR mergeado', `${repoSlug(ref)}#${number}`)
+      notify(t('w.merged'), `${repoSlug(ref)}#${number}`)
       // GitHub may take a moment to report MERGED; the frame refreshes again if it still says OPEN.
       const pr = await loadPr(ref, number, 0).catch(() => null)
       return { ok: true as const, pr }
@@ -490,7 +532,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('pr.comment', async (input) => {
       const ref = refOf(input)
       const number = numberOf(input)
-      const url = await github.comment(ref, number, textOf(input.body, 'El comentario'))
+      const url = await github.comment(ref, number, textOf(input.body, 'comment'))
       invalidate(ref, number)
       return { ok: true as const, url }
     }),
@@ -500,7 +542,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const number = numberOf(input)
       const comment = validComment(input.comment)
       if (typeof input.commitId !== 'string' || !/^[0-9a-f]{7,64}$/i.test(input.commitId)) {
-        fail('invalid_params', 'Falta el commit del PR; refrescá e intentá de nuevo.')
+        fail('invalid_params', t('w.missingCommit'))
       }
       const url = await github.inlineComment(ref, number, input.commitId, comment)
       invalidate(ref, number)
@@ -510,33 +552,33 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('pr.review', async (input) => {
       const ref = refOf(input)
       const number = numberOf(input)
-      if (!REVIEW_EVENTS.includes(input.event)) fail('invalid_params', 'Tipo de review inválido.')
+      if (!REVIEW_EVENTS.includes(input.event)) fail('invalid_params', t('w.badReviewEvent'))
       const comments = (Array.isArray(input.comments) ? input.comments : []).map(validComment)
       const body = typeof input.body === 'string' ? input.body : ''
       if (input.event !== 'APPROVE' && !body.trim() && comments.length === 0) {
-        fail('invalid_params', 'Escribí un comentario o agregá comentarios inline antes de enviar.')
+        fail('invalid_params', t('w.reviewEmpty'))
       }
       if (input.event === 'REQUEST_CHANGES' && !body.trim() && comments.length === 0) {
-        fail('invalid_params', 'Pedir cambios necesita un comentario.')
+        fail('invalid_params', t('w.requestChangesEmpty'))
       }
       const commitId = typeof input.commitId === 'string' && /^[0-9a-f]{7,64}$/i.test(input.commitId) ? input.commitId : ''
       const result = await github.submitReview(ref, number, { commitId, event: input.event, body, comments })
       invalidate(ref, number)
-      const label = input.event === 'APPROVE' ? 'aprobada' : input.event === 'REQUEST_CHANGES' ? 'con cambios pedidos' : 'enviada'
-      notify(`Review ${label}`, `${repoSlug(ref)}#${number}`)
+      const title = input.event === 'APPROVE' ? 'w.reviewApproved' : input.event === 'REQUEST_CHANGES' ? 'w.reviewChanges' : 'w.reviewSent'
+      notify(t(title), `${repoSlug(ref)}#${number}`)
       return { ok: true as const, url: result.url, state: result.state }
     }),
 
     orca.panels.handle('pr.reply', async (input) => {
       const ref = refOf(input)
-      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', 'Thread inválido.')
-      const comment = await github.reply(ref, input.threadId, textOf(input.body, 'La respuesta'))
+      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', t('w.badThread'))
+      const comment = await github.reply(ref, input.threadId, textOf(input.body, 'reply'))
       return { ok: true as const, comment }
     }),
 
     orca.panels.handle('pr.resolve', async (input) => {
       const ref = refOf(input)
-      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', 'Thread inválido.')
+      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', t('w.badThread'))
       const isResolved = await github.setResolved(ref, input.threadId, Boolean(input.resolved))
       return { ok: true as const, isResolved }
     }),
@@ -565,7 +607,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const pr = await loadPr(ref, number)
       const [target] = await repos.workspacesFor(ref, pr.headRefName)
       if (!target) {
-        fail('not_permitted', `No hay un workspace local de ${repoSlug(ref)} en Orca. Agregá el repo como proyecto y creá un workspace en la rama ${pr.headRefName}.`)
+        fail('not_permitted', t('w.noAgentWorkspace', { repo: repoSlug(ref), branch: pr.headRefName }))
       }
       // The agent picked in the chat bar; Orca starts it with its own model settings, since
       // `agent.launch` takes no model or effort.
@@ -600,7 +642,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     }),
 
     orca.panels.handle('pr.focusTerminal', async (input) => {
-      if (typeof input.terminalId !== 'string' || !input.terminalId) fail('invalid_params', 'Terminal inválida.')
+      if (typeof input.terminalId !== 'string' || !input.terminalId) fail('invalid_params', t('w.badTerminal'))
       return orca.host.call('terminal.focus', { terminalId: input.terminalId })
     }),
 
@@ -614,7 +656,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       const number = numberOf(input)
       const slug = repoSlug(ref)
-      const text = textOf(input.text, 'El mensaje', 40_000)
+      const text = textOf(input.text, 'message', 40_000)
       const attachments = validAttachments(input.attachments)
       if (input.selection && typeof input.selection === 'object') {
         attachments.push(...validAttachments([{ ...input.selection, kind: 'lines', endLine: input.selection.endLine }]))
@@ -645,7 +687,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const cwd = preferred ? await repos.pathOf(preferred.workspaceId) : null
       const key = chatKey(slug, number)
       const choice = validChoice(input.agent)
-      if (input.agent && !choice) fail('invalid_params', 'Agente inválido.')
+      if (input.agent && !choice) fail('invalid_params', t('w.badAgent'))
       const { runId, message, by } = await chat.send(
         key,
         text,
@@ -659,7 +701,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('chat.agents', async (input) => ({ agents: await catalogs.agents(input?.refresh === true) })),
 
     orca.panels.handle('chat.models', async (input) => {
-      if (!isAgentId(input?.agent)) fail('invalid_params', 'Agente inválido.')
+      if (!isAgentId(input?.agent)) fail('invalid_params', t('w.badAgent'))
       const list = await catalogs.list(input.agent, input.refresh === true)
       return {
         agent: list.agent,

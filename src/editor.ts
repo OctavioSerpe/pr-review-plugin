@@ -1,8 +1,9 @@
 // Custom editor entry for `*.pr-review.json` pointer files: the file only names the PR
 // (`{ "kind": "orca-pr-review", "repo": "owner/repo", "number": 12 }`); the view loads the rest
 // from the worker. The editor never writes the file.
+import { t } from './shared/i18n.ts'
 import { parsePointer } from './shared/keys.ts'
-import { watchTheme, wireLinks } from './ui/bridge.ts'
+import { reportLocale, watchTheme, wireLinks } from './ui/bridge.ts'
 import { h, icon } from './ui/dom.ts'
 import { PrView } from './ui/prView.ts'
 import { injectStyles } from './ui/styles.ts'
@@ -27,7 +28,7 @@ function show(text: string): void {
         'div',
         { class: 'empty' },
         icon('x', 22),
-        h('div', null, 'Este archivo no es un puntero de PR válido.'),
+        h('div', null, t('editor.badPointer')),
         h(
           'div',
           { class: 'small mono', style: 'margin-top:6px' },
@@ -47,9 +48,10 @@ function show(text: string): void {
 
 const documentApi = orca.document
 if (!documentApi) {
-  root.replaceChildren(h('div', { class: 'error-box' }, 'Este archivo solo se abre como editor de Orca.'))
+  root.replaceChildren(h('div', { class: 'error-box' }, t('editor.onlyInOrca')))
 } else {
   const session = await documentApi.session()
+  reportLocale()
   show(session.value)
   session.onReplace((value) => show(value))
 }

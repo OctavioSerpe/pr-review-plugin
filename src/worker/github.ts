@@ -17,6 +17,7 @@ import type {
   ReviewThread,
   ThreadComment
 } from '../protocol.ts'
+import { t } from '../shared/i18n.ts'
 import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type RunOptions, type Runner } from './exec.ts'
@@ -417,7 +418,7 @@ export class GitHub {
   /** A file's raw text at a commit. */
   async fileAt(ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<string> {
     const segments = contentsPath(path)
-    if (!segments) throw new CommandError(`Ruta inválida: ${path}`)
+    if (!segments) throw new CommandError(t('w.badPath', { path }))
     return this.gh(
       [...this.apiArgs(ref), '-H', 'Accept: application/vnd.github.raw', `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`],
       { signal, timeoutMs: 60_000 }

@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import { setLang } from '../shared/i18n.ts'
 import {
   isForced,
   nextThemePref,
@@ -49,6 +50,13 @@ test('theme pref: the own palette kicks in only against Orca', () => {
 })
 
 test('theme pref: names, icons and tooltip', () => {
+  setLang('en')
+  assert.equal(themeName('auto'), 'Auto')
+  assert.equal(themeName('light'), 'Light')
+  assert.equal(themeName('dark'), 'Dark')
+  assert.equal(themeTitle('auto', 'dark'), 'Theme: Auto (follows Orca: dark). Click for Light')
+  assert.equal(themeTitle('dark', 'light'), 'Theme: Dark. Click for Auto')
+  setLang('es')
   assert.equal(themeName('auto'), 'Automático')
   assert.equal(themeName('light'), 'Claro')
   assert.equal(themeName('dark'), 'Oscuro')
@@ -59,4 +67,5 @@ test('theme pref: names, icons and tooltip', () => {
   assert.equal(themeTitle('auto', 'light'), 'Tema: Automático (como Orca: claro). Clic: Claro')
   assert.equal(themeTitle('light', 'dark'), 'Tema: Claro. Clic: Oscuro')
   assert.equal(themeTitle('dark', 'light'), 'Tema: Oscuro. Clic: Automático')
+  setLang('en')
 })

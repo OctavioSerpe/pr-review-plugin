@@ -2,8 +2,10 @@ import { assert, test } from 'orca/testing'
 import { activityLabel, attachmentLabel, buildPrompt, conversationRecap, createStreamParser, systemPrompt } from './chat.ts'
 import { attachmentShortLabel } from '../shared/attach.ts'
 import { summarizeChecks } from './checks.ts'
+import { setLang } from '../shared/i18n.ts'
 
 test('stream parser falls back to whole assistant messages without partial deltas', () => {
+  setLang('es')
   const parser = createStreamParser()
   const lines = [
     '{"type":"system","subtype":"init","session_id":"s1"}',
@@ -33,9 +35,15 @@ test('error results are flagged', () => {
 })
 
 test('activity labels are short and readable', () => {
+  setLang('es')
   assert.equal(activityLabel('Read', { file_path: '/a/b/c.ts' }), 'Leyendo c.ts')
   assert.equal(activityLabel('Bash', { command: 'git log --oneline -n 5' }), 'Ejecutando git log --oneline -n 5')
   assert.equal(activityLabel('Mystery', {}), 'Usando Mystery')
+  setLang('en')
+  assert.equal(activityLabel('Read', { file_path: '/a/b/c.ts' }), 'Reading c.ts')
+  assert.equal(activityLabel('Grep', { pattern: 'TODO' }), 'Searching “TODO”')
+  assert.equal(activityLabel('Bash', { command: 'npm test' }), 'Running npm test')
+  assert.equal(activityLabel('Mystery', {}), 'Using Mystery')
 })
 
 test('first-turn prompt carries PR context; follow-ups carry only the question', () => {
@@ -122,6 +130,7 @@ test('the recap keeps the newest messages within budget, oldest first, naming wh
     { id: '1', role: 'user' as const, text: 'Primera pregunta', ts: 1 },
     { id: '2', role: 'assistant' as const, text: 'x'.repeat(5_000), ts: 2, by },
     { id: '3', role: 'assistant' as const, text: '_(cancelado)_', ts: 3, status: 'cancelled' as const },
+    { id: '3b', role: 'assistant' as const, text: '_(cancelled)_', ts: 3, status: 'cancelled' as const },
     { id: '4', role: 'user' as const, text: 'Segunda', ts: 4, context: 'src/a.ts:3' },
     { id: '5', role: 'assistant' as const, text: 'Respuesta corta', ts: 5, by }
   ]
@@ -130,7 +139,7 @@ test('the recap keeps the newest messages within budget, oldest first, naming wh
   assert.ok(recap.indexOf('**User**: Primera pregunta') < recap.indexOf('**User** [about src/a.ts:3]: Segunda'))
   assert.ok(recap.includes('**Assistant (Codex · Default)**: Respuesta corta'))
   assert.ok(recap.includes('…(cut)'), 'long messages are cut')
-  assert.ok(!recap.includes('cancelado'))
+  assert.ok(!recap.includes('cancelado') && !recap.includes('cancelled'))
   const tight = conversationRecap(messages, 200)
   assert.ok(tight.includes('Respuesta corta') && !tight.includes('Primera pregunta'))
   assert.ok(tight.includes('earlier messages left out'))

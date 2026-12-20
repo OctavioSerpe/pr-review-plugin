@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import type { PendingComment, ReviewThread } from '../protocol.ts'
 import { parsePatch } from '../shared/diff.ts'
+import { setLang } from '../shared/i18n.ts'
 import {
   anchorPending,
   anchorThreads,
@@ -219,10 +220,11 @@ test('header helpers: title prefix, branch state, merge rules and defaults', () 
 })
 
 test('comment previews label suggestions and drop markdown markers', () => {
-  assert.equal(
-    commentPreview('Nit: early return reads better.\n\n```suggestion\nif (isLoading) return <Spinner />\n```\nThanks!'),
-    'Nit: early return reads better. [sugerencia] Thanks!'
-  )
+  const nit = 'Nit: early return reads better.\n\n```suggestion\nif (isLoading) return <Spinner />\n```\nThanks!'
+  setLang('es')
+  assert.equal(commentPreview(nit), 'Nit: early return reads better. [sugerencia] Thanks!')
+  setLang('en')
+  assert.equal(commentPreview(nit), 'Nit: early return reads better. [suggestion] Thanks!')
   assert.equal(commentPreview('Use **`useMemo`** here, see [docs](https://x.test/a)'), 'Use useMemo here, see docs')
   assert.equal(commentPreview('```ts\nconst a = 1\n```'), 'const a = 1')
   assert.equal(commentPreview('a'.repeat(20), 10), `${'a'.repeat(9)}…`)

@@ -3,6 +3,7 @@
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
 import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, ChatAttachment, ChatMessage } from '../protocol.ts'
 import { attachmentLabel, attachmentShortLabel } from '../shared/attach.ts'
+import { dateLocale, t } from '../shared/i18n.ts'
 import { chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
 import { copyText, errorText, request, toast } from './bridge.ts'
@@ -29,21 +30,13 @@ export interface ChatHost {
   close?: () => void
 }
 
-const QUICK = [
-  {
-    label: 'Resumí este PR',
-    prompt: 'Resumí este PR: qué cambia, por qué, y qué partes conviene revisar con más atención.'
-  },
-  {
-    label: 'Buscá bugs o riesgos',
-    prompt:
-      'Buscá bugs, casos borde y riesgos (seguridad, performance, concurrencia, compatibilidad) en los cambios de este PR. Citá archivo y línea, y ordená por severidad.'
-  },
-  {
-    label: 'Tests faltantes',
-    prompt: '¿Qué tests faltan o deberían actualizarse para cubrir los cambios de este PR? Proponé casos concretos.'
-  }
-]
+function quickPrompts(): { label: string; prompt: string }[] {
+  return [
+    { label: t('chat.quickSummary'), prompt: t('chat.quickSummaryPrompt') },
+    { label: t('chat.quickBugs'), prompt: t('chat.quickBugsPrompt') },
+    { label: t('chat.quickTests'), prompt: t('chat.quickTestsPrompt') }
+  ]
+}
 
 const DEFAULT_LAUNCH =
   'Address the review feedback on this PR. Summarize what you plan to change before editing, then make the changes and run the relevant tests.'
@@ -97,8 +90,8 @@ export class ChatView {
     this.input = h('textarea', {
       class: 'chat-textarea',
       rows: 1,
-      placeholder: 'Preguntá sobre este PR…  @ para sumar archivos',
-      'aria-label': 'Mensaje para el agente'
+      placeholder: t('chat.placeholder'),
+      'aria-label': t('chat.inputAria')
     }) as HTMLTextAreaElement
     autosize(this.input, 220)
     this.input.addEventListener('keydown', (e: KeyboardEvent) => this.onKey(e))
@@ -121,8 +114,8 @@ export class ChatView {
           'button',
           {
             class: 'icon-btn sm',
-            title: 'Adjuntar un archivo del PR (@)',
-            'aria-label': 'Adjuntar un archivo del PR',
+            title: t('chat.attachTitle'),
+            'aria-label': t('chat.attachAria'),
             onMouseDown: (e: Event) => e.preventDefault(),
             onClick: () => this.insertAt()
           },
@@ -165,7 +158,7 @@ export class ChatView {
           runId: history.runningRunId,
           text: '',
           seq: 0,
-          activity: 'Retomando respuesta…',
+          activity: t('chat.resuming'),
           agent: history.agent ?? null,
           label: lastBy && lastBy.agent === history.agent ? lastBy.label : null
         }
@@ -176,7 +169,7 @@ export class ChatView {
       this.renderFoot()
     } catch (error) {
       this.loaded = true
-      this.list.replaceChildren(h('div', { class: 'error-box' }, `No se pudo cargar el chat: ${errorText(error)}`))
+      this.list.replaceChildren(h('div', { class: 'error-box' }, t('chat.loadFailed', { error: errorText(error) })))
     }
     this.host
       .agentWorkspace()
@@ -222,14 +215,14 @@ export class ChatView {
     const ws = this.workspace
     replace(
       this.head,
-      h('span', { class: 'chat-title' }, h('span', { class: 'agent-mark' }, icon('agent', 12)), 'Agente'),
+      h('span', { class: 'chat-title' }, h('span', { class: 'agent-mark' }, icon('agent', 12)), t('pr.agent')),
       h('span', { class: 'grow' }),
       ws
         ? h(
             'button',
             {
               class: `btn btn-xs${this.launchOpen ? ' btn-primary' : ' btn-ghost'}`,
-              title: `Lanzar un agente que puede editar código en ${ws.name}${ws.onHeadBranch ? '' : ' (no está en la rama del PR)'}`,
+              title: t(ws.onHeadBranch ? 'chat.launchTitle' : 'chat.launchTitleOffBranch', { workspace: ws.name }),
               onClick: () => {
                 this.launchOpen = !this.launchOpen
                 this.renderHead()
@@ -237,22 +230,22 @@ export class ChatView {
               }
             },
             icon('rocket', 12),
-            'Lanzar agente en workspace'
+            t('chat.launchButton')
           )
         : null,
       h(
         'button',
         {
           class: 'icon-btn sm',
-          title: 'Borrar la conversación',
-          'aria-label': 'Borrar la conversación',
+          title: t('chat.clear'),
+          'aria-label': t('chat.clear'),
           disabled: this.messages.length === 0 && !this.run,
           onClick: () => void this.clear()
         },
         icon('trash', 13)
       ),
       this.host.close
-        ? h('button', { class: 'icon-btn sm', title: 'Cerrar el agente', 'aria-label': 'Cerrar el agente', onClick: () => this.host.close?.() }, icon('x', 14))
+        ? h('button', { class: 'icon-btn sm', title: t('chat.closeAgent'), 'aria-label': t('chat.closeAgent'), onClick: () => this.host.close?.() }, icon('x', 14))
         : null
     )
   }
@@ -278,7 +271,7 @@ export class ChatView {
         }
       },
       icon('rocket', 13),
-      'Lanzar'
+      t('chat.launch')
     )
     this.launchWho = h('div', { class: 'launch-who' })
     this.paintLaunchWho()
@@ -288,10 +281,10 @@ export class ChatView {
       h(
         'div',
         { class: 'small' },
-        'Lanza un agente completo en ',
-        h('b', null, ws?.name ?? 'el workspace'),
+        t('chat.launchIntro'),
+        h('b', null, ws?.name ?? t('chat.theWorkspace')),
         ws?.branch ? h('span', { class: 'branch', style: 'margin-left:4px' }, ws.branch) : null,
-        ws && !ws.onHeadBranch ? h('div', { class: 'xs c-yellow' }, 'Ese workspace no está en la rama del PR: el agente hará checkout primero.') : null
+        ws && !ws.onHeadBranch ? h('div', { class: 'xs c-yellow' }, t('chat.offBranch')) : null
       ),
       this.launchWho,
       ta,
@@ -304,17 +297,17 @@ export class ChatView {
               {
                 class: 'btn btn-sm btn-ghost grow',
                 style: 'justify-content:flex-start',
-                title: 'Agrega la última respuesta del chat a las instrucciones',
+                title: t('chat.includeAnswerTitle'),
                 onClick: () => {
                   ta.value = `${ta.value.trim()}\n\nContext from the PR review chat:\n${lastAnswer.text}`
                   ta.dispatchEvent(new Event('input'))
                 }
               },
               icon('plus', 12),
-              'Incluir última respuesta'
+              t('chat.includeAnswer')
             )
           : h('span', { class: 'grow' }),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.launchOpen = false; this.renderHead(); this.renderList() } }, 'Cancelar'),
+        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.launchOpen = false; this.renderHead(); this.renderList() } }, t('common.cancel')),
         go
       )
     )
@@ -326,7 +319,7 @@ export class ChatView {
     if (!el) return
     const choice = this.bar.choice()
     if (!choice) {
-      replace(el, h('span', { class: 'xs muted' }, 'Agente: el configurado en Orca (claude por defecto).'))
+      replace(el, h('span', { class: 'xs muted' }, t('chat.orcaAgent')))
       return
     }
     replace(
@@ -334,7 +327,7 @@ export class ChatView {
       agentGlyph(choice.agent, 13),
       h('span', { class: 'small' }, this.bar.agentLabel(choice.agent)),
       choice.model || choice.effort
-        ? h('span', { class: 'xs muted', title: 'Orca lanza el agente con su propia configuración: agent.launch no recibe modelo ni effort.' }, '· modelo y effort: los de Orca')
+        ? h('span', { class: 'xs muted', title: t('chat.orcaConfigTitle') }, t('chat.orcaConfig'))
         : null
     )
   }
@@ -342,7 +335,7 @@ export class ChatView {
   private byEl(by: AgentStamp | null | undefined, label?: string | null): HTMLElement | null {
     const text = label ?? by?.label
     if (!text) return null
-    return h('span', { class: 'msg-by', title: `Respondió ${text}` }, by ? agentGlyph(by.agent, 11) : null, text)
+    return h('span', { class: 'msg-by', title: t('chat.answeredBy', { agent: text }) }, by ? agentGlyph(by.agent, 11) : null, text)
   }
 
   private messageEl(m: ChatMessage): HTMLElement {
@@ -365,26 +358,26 @@ export class ChatView {
         'div',
         { class: 'msg-actions' },
         this.byEl(m.by),
-        m.status === 'cancelled' ? h('span', { class: 'xs muted' }, 'Cancelado') : null,
-        h('span', { class: 'xs muted msg-time', title: new Date(m.ts).toLocaleString('es') }, relTime(m.ts)),
+        m.status === 'cancelled' ? h('span', { class: 'xs muted' }, t('chat.cancelled')) : null,
+        h('span', { class: 'xs muted msg-time', title: new Date(m.ts).toLocaleString(dateLocale()) }, relTime(m.ts)),
         h('span', { class: 'grow' }),
         failed
           ? null
           : h(
               'button',
-              { class: 'btn btn-xs btn-ghost', title: 'Carga esta respuesta en el compositor de comentarios', onClick: () => this.host.useAsComment(m.text) },
+              { class: 'btn btn-xs btn-ghost', title: t('chat.useAsCommentTitle'), onClick: () => this.host.useAsComment(m.text) },
               icon('comment', 11),
-              h('span', { class: 'btn-label' }, 'Usar como comentario')
+              h('span', { class: 'btn-label' }, t('chat.useAsComment'))
             ),
         h(
           'button',
           {
             class: 'icon-btn sm',
-            title: 'Copiar',
-            'aria-label': 'Copiar',
+            title: t('chat.copy'),
+            'aria-label': t('chat.copy'),
             onClick: async () => {
-              if (await copyText(m.text)) toast('Copiado', 'success', undefined, 1500)
-              else toast('El portapapeles no está disponible aquí; usá “Usar como comentario”.', 'error')
+              if (await copyText(m.text)) toast(t('common.copied'), 'success', undefined, 1500)
+              else toast(t('chat.noClipboard'), 'error')
             }
           },
           icon('copy', 12)
@@ -397,24 +390,24 @@ export class ChatView {
     const items: HTMLElement[] = []
     if (this.launchOpen && this.workspace) items.push(this.launchBox())
     if (!this.loaded) {
-      items.push(h('div', { class: 'activity' }, h('span', { class: 'spinner' }), 'Cargando conversación…'))
+      items.push(h('div', { class: 'activity' }, h('span', { class: 'spinner' }), t('chat.loadingConversation')))
     } else if (this.messages.length === 0 && !this.run) {
       items.push(
         h(
           'div',
           { class: 'chat-empty' },
           h('div', { class: 'agent-mark lg' }, icon('agent', 18)),
-          h('div', { class: 'chat-empty-title' }, 'Preguntale al agente sobre este PR'),
-          h('div', { class: 'small muted' }, 'Ya tiene la descripción, los commits, los archivos y el diff.'),
-          h('div', { class: 'chips', style: 'justify-content:center;margin-top:14px' }, QUICK.map((q) => this.chip(q.label, q.prompt))),
+          h('div', { class: 'chat-empty-title' }, t('chat.emptyTitle')),
+          h('div', { class: 'small muted' }, t('chat.emptyBody')),
+          h('div', { class: 'chips', style: 'justify-content:center;margin-top:14px' }, quickPrompts().map((q) => this.chip(q.label, q.prompt))),
           h(
             'div',
             { class: 'xs muted', style: 'margin-top:14px' },
-            'Escribí ',
+            t('chat.emptyHintBefore'),
             h('span', { class: 'kbd' }, '@'),
-            ' para sumar un archivo, o elegí líneas en el diff y tocá ',
+            t('chat.emptyHintMiddle'),
             icon('agent', 10),
-            ' para preguntar por ese código.'
+            t('chat.emptyHintAfter')
           )
         )
       )
@@ -444,7 +437,7 @@ export class ChatView {
             'div',
             { class: 'msg-actions running' },
             this.run.label ? this.byEl(who, this.run.label) : null,
-            h('span', { class: 'activity', 'data-activity': '' }, h('span', { class: 'spinner sm' }), this.run.activity ?? 'Pensando…')
+            h('span', { class: 'activity', 'data-activity': '' }, h('span', { class: 'spinner sm' }), this.run.activity ?? t('chat.thinking'))
           )
         )
       )
@@ -458,7 +451,7 @@ export class ChatView {
     return h(
       'div',
       { class: 'agent-switch', role: 'separator' },
-      h('span', { class: 'agent-switch-label' }, agentGlyph(agent, 11), `${this.bar.agentLabel(agent)} sigue la conversación`, h('span', { class: 'muted' }, ' · nueva sesión con el historial'))
+      h('span', { class: 'agent-switch-label' }, agentGlyph(agent, 11), t('chat.switchedTo', { agent: this.bar.agentLabel(agent) }), h('span', { class: 'muted' }, t('chat.switchedNote')))
     )
   }
 
@@ -481,8 +474,8 @@ export class ChatView {
             'button',
             {
               class: 'ctx-x',
-              title: 'Quitar',
-              'aria-label': `Quitar ${attachmentLabel(a)}`,
+              title: t('chat.remove'),
+              'aria-label': t('chat.removeAttachment', { name: attachmentLabel(a) }),
               onMouseDown: (e: Event) => e.preventDefault(),
               onClick: () => {
                 this.attachments.splice(i, 1)
@@ -502,11 +495,11 @@ export class ChatView {
     replace(
       this.sendSlot,
       running
-        ? h('button', { class: 'btn btn-sm btn-danger', title: 'Detener la respuesta', onClick: () => void this.cancel() }, icon('stop', 12), 'Detener')
-        : h('button', { class: 'btn btn-sm btn-primary send-btn', title: 'Enviar (↵) · ⇧↵ nueva línea', 'aria-label': 'Enviar', onClick: () => void this.send() }, icon('arrow-up', 14))
+        ? h('button', { class: 'btn btn-sm btn-danger', title: t('chat.stopTitle'), onClick: () => void this.cancel() }, icon('stop', 12), t('chat.stop'))
+        : h('button', { class: 'btn btn-sm btn-primary send-btn', title: t('chat.sendTitle'), 'aria-label': t('chat.send'), onClick: () => void this.send() }, icon('arrow-up', 14))
     )
     this.bar.setDisabled(running)
-    replace(this.quickRow, this.messages.length > 0 && !running ? QUICK.map((q) => this.chip(q.label, q.prompt)) : null)
+    replace(this.quickRow, this.messages.length > 0 && !running ? quickPrompts().map((q) => this.chip(q.label, q.prompt)) : null)
     this.quickRow.hidden = !(this.messages.length > 0 && !running)
     this.renderChips()
   }
@@ -542,9 +535,9 @@ export class ChatView {
     const q = this.mention.query
     replace(
       this.menu,
-      h('div', { class: 'mention-head' }, icon('at', 11), q ? `Archivos que coinciden con “${q}”` : 'Archivos del PR'),
+      h('div', { class: 'mention-head' }, icon('at', 11), q ? t('chat.mentionMatching', { q }) : t('chat.mentionAll')),
       this.matches.length === 0
-        ? h('div', { class: 'mention-empty' }, noFiles ? 'Los archivos del PR todavía no cargaron.' : 'Ningún archivo coincide.')
+        ? h('div', { class: 'mention-empty' }, noFiles ? t('chat.filesNotLoaded') : t('chat.noFileMatch'))
         : this.matches.map((f, i) => {
             const parts = f.path.split('/')
             const base = parts.pop()
@@ -652,7 +645,7 @@ export class ChatView {
     this.streamEl.innerHTML = renderMarkdown(this.run.text)
     this.streamEl.classList.toggle('cursor', true)
     const act = this.list.querySelector('[data-activity]')
-    if (act) act.replaceChildren(h('span', { class: 'spinner sm' }), this.run.activity ?? (this.run.text ? 'Escribiendo…' : 'Pensando…'))
+    if (act) act.replaceChildren(h('span', { class: 'spinner sm' }), this.run.activity ?? (this.run.text ? t('chat.writing') : t('chat.thinking')))
   }
 
   private queuePaint(): void {
@@ -683,7 +676,7 @@ export class ChatView {
     }
     this.messages.push(optimistic)
     const agent = this.bar.choice()
-    this.run = { runId: '', text: '', seq: 0, activity: 'Preparando contexto del PR…', agent: agent?.agent ?? null, label: this.bar.label() }
+    this.run = { runId: '', text: '', seq: 0, activity: t('chat.preparing'), agent: agent?.agent ?? null, label: this.bar.label() }
     this.renderList()
     this.renderFoot()
     this.renderHead()
@@ -705,7 +698,7 @@ export class ChatView {
         this.run.runId = out.runId
         this.run.agent = out.by.agent
         this.run.label = out.by.label
-        if (this.run.activity === 'Preparando contexto del PR…') this.run.activity = null
+        if (this.run.activity === t('chat.preparing')) this.run.activity = null
       }
       this.startHeartbeat()
       this.queuePaint()
@@ -717,7 +710,7 @@ export class ChatView {
       this.attachments = attachments
       this.renderList()
       this.renderFoot()
-      toast(`No se pudo preguntar al agente: ${errorText(error)}`, 'error')
+      toast(t('chat.askFailed', { error: errorText(error) }), 'error')
     }
   }
 
@@ -726,7 +719,7 @@ export class ChatView {
     try {
       await request('chat.cancel', { runId: this.run.runId })
     } catch (error) {
-      toast(`No se pudo cancelar: ${errorText(error)}`, 'error')
+      toast(t('chat.cancelFailed', { error: errorText(error) }), 'error')
     }
   }
 
@@ -740,7 +733,7 @@ export class ChatView {
       this.renderFoot()
       this.renderHead()
     } catch (error) {
-      toast(`No se pudo borrar: ${errorText(error)}`, 'error')
+      toast(t('chat.clearFailed', { error: errorText(error) }), 'error')
     }
   }
 
@@ -788,7 +781,7 @@ export class ChatView {
       if (this.run !== run) return
       if (!status) {
         this.finishRun(null)
-        this.messages.push({ id: `err-${Date.now()}`, role: 'assistant', text: '**Se perdió la respuesta** (el worker del plugin se reinició). Volvé a preguntar.', ts: Date.now(), status: 'error' })
+        this.messages.push({ id: `err-${Date.now()}`, role: 'assistant', text: t('chat.lostAnswer'), ts: Date.now(), status: 'error' })
         this.renderList()
         return
       }

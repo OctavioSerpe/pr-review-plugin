@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
-import { activateWith, diffPage, validAttachments } from './worker.ts'
+import { intlLocale, lang, resolveLang, setLang, workerLocale } from './shared/i18n.ts'
+import { activateWith, diffPage, LOCALE_KEY, validAttachments } from './worker.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 
@@ -100,7 +101,15 @@ const REPO = 'octo/demo'
 
 function worker(
   routes: [RegExp, Reply][],
-  options: { host?: MockHost; script?: Parameters<typeof fakeSpawner>[0]; missing?: string[]; statusBar?: boolean; platform?: string } = {}
+  options: {
+    host?: MockHost
+    script?: Parameters<typeof fakeSpawner>[0]
+    missing?: string[]
+    statusBar?: boolean
+    platform?: string
+    /** The worker's language (most tests check the Spanish texts); null leaves it to storage and the system. */
+    locale?: string | null
+  } = {}
 ) {
   const runner = fakeRunner(routes)
   const spawner = fakeSpawner(options.script ?? ((_c, _e, close) => close(0)))
@@ -116,7 +125,8 @@ function worker(
         flushMs: 5,
         platform: options.platform ?? 'darwin',
         statusBar: options.statusBar ?? false,
-        statusDelayMs: 5
+        statusDelayMs: 5,
+        ...(options.locale === null ? {} : { locale: options.locale ?? 'es-AR' })
       })
     }
   }
@@ -1159,6 +1169,51 @@ test('Open current branch PR finds the branch PR with gh and opens it in the foc
     assert.deepEqual(mounted.refusals, [])
     await mounted.deactivate()
   }))
+
+test('the worker speaks the language a frame reports, status bar included, and stores it', () =>
+  withDir(async (dir) => {
+    const w = worker([[BRANCH_PR_ROUTE, BRANCH_PR_JSON], [/^pbpaste ?$/, 'no link here'], ...quickRoutes(dir)], {
+      host: quickHost({ demoDir: dir, focused: 'demo' }),
+      statusBar: true,
+      locale: 'en-US'
+    })
+    const mounted = await w.mount()
+    const tooltip = () => (paramsOf(mounted.host, 'statusBar.update').at(-1) as { tooltip?: string } | undefined)?.tooltip ?? ''
+    await until(() => tooltip() !== '')
+    assert.equal(tooltip(), 'octo/demo#7: Add feature\nChecks: 1 failing, 1 in progress, 1 passing of 3\nClick to open it in PR Review')
+    assert.equal(await mounted.command('pr-review.openFromClipboard'), 'No PR link on the clipboard.')
+    assert.equal((paramsOf(mounted.host, 'notifications.show').at(-1) as { title: string }).title, 'No PR link on the clipboard')
+    await assert.rejects(mounted.request('pr.get', { repo: 'nope', number: 1 }), /Invalid repository: nope\. Use owner\/repo\./)
+
+    // A Spanish Orca switches every worker text, the status bar right away, and is stored.
+    assert.deepEqual(await mounted.request('app.locale', { locale: 'es-AR' }), { lang: 'es' })
+    await until(() => tooltip().includes('Checks: 1 fallando, 1 en curso, 1 en verde de 3'))
+    assert.equal(await mounted.command('pr-review.openFromClipboard'), 'No hay un link de PR en el portapapeles.')
+    await until(() => mounted.host.data().storage[LOCALE_KEY] === 'es-AR')
+    assert.deepEqual(await mounted.request('app.locale', { locale: 'ja-JP' }), { lang: 'en' })
+    assert.equal(await mounted.command('pr-review.openFromClipboard'), 'No PR link on the clipboard.')
+    assert.deepEqual(mounted.refusals, [])
+    await mounted.deactivate()
+  }))
+
+test('on start the worker uses the language a frame reported last time, over the system one', async () => {
+  const system = resolveLang(workerLocale({ intl: intlLocale(), env: process.env }))
+  const stored = system === 'es' ? 'en-GB' : 'es-AR'
+  const w = worker([], {
+    host: mockHost({
+      storage: { [LOCALE_KEY]: stored },
+      results: { 'workspace.readContext': null, 'workspace.list': { workspaces: [], truncated: false } }
+    }),
+    locale: null
+  })
+  const mounted = await w.mount()
+  await until(() => lang() === resolveLang(stored))
+  await mounted.command('pr-review.openCurrentBranch')
+  const title = (paramsOf(mounted.host, 'notifications.show')[0] as { title: string }).title
+  assert.equal(title, stored === 'es-AR' ? 'No hay un workspace activo' : 'No active workspace')
+  await mounted.deactivate()
+  setLang(null)
+})
 
 test('Open current branch PR notifies when the branch has no PR, or there is no workspace', async () => {
   await withDir(async (dir) => {

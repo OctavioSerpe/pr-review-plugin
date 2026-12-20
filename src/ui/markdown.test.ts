@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import { setLang } from '../shared/i18n.ts'
 import { renderMarkdown, safeUrl } from './markdown.ts'
 
 test('renders the GitHub basics', () => {
@@ -80,13 +81,15 @@ test('angle brackets that are not HTML stay as text', () => {
 })
 
 test('strips HTML comments and renders suggestions', () => {
+  setLang('en')
   const html = renderMarkdown('<!-- hidden -->\nvisible\n\n```suggestion\nconst x = 1\n```')
   assert.ok(!html.includes('hidden'))
   assert.ok(html.includes('visible'))
-  assert.ok(html.includes('Cambio sugerido'))
+  assert.ok(html.includes('Suggested change'))
 })
 
 test('a suggestion renders as a red/green mini-diff against the code it replaces', () => {
+  setLang('en')
   const html = renderMarkdown('Mejor así:\n\n```suggestion\nconst specialties = 1\n```', {
     suggestionBase: 'const specialization = 1',
     path: 'src/a.ts'
@@ -98,7 +101,7 @@ test('a suggestion renders as a red/green mini-diff against the code it replaces
   assert.ok(html.includes('<span class="sg-mk">+</span><span class="sg-code"><span class="t-kw">const</span> specialties'))
   // Without a base only the new lines show; an empty suggestion deletes the lines.
   assert.ok(!renderMarkdown('```suggestion\nx\n```').includes('sg-del'))
-  assert.ok(renderMarkdown('```suggestion\n```', { suggestionBase: 'gone' }).includes('borra estas líneas'))
+  assert.ok(renderMarkdown('```suggestion\n```', { suggestionBase: 'gone' }).includes('removes these lines'))
 })
 
 test('safeUrl allows only http(s) and mailto', () => {

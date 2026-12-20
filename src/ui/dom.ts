@@ -1,4 +1,5 @@
 // Tiny DOM helpers for the panel and editor frames (no framework, no network).
+import { dateLocale } from '../shared/i18n.ts'
 import { fileIconSvg, fileKind } from './fileIcons.ts'
 
 export type Child = Node | string | number | null | undefined | false | Child[]
@@ -152,8 +153,6 @@ export function icon(name: keyof typeof ICONS | string, size = 14, cls = ''): SV
   return svg
 }
 
-const LOCALE = 'es'
-
 export function relTime(iso: string | number | null | undefined): string {
   if (!iso) return ''
   const t = typeof iso === 'number' ? iso : Date.parse(iso)
@@ -162,9 +161,9 @@ export function relTime(iso: string | number | null | undefined): string {
   const abs = Math.abs(diff)
   let rtf: Intl.RelativeTimeFormat
   try {
-    rtf = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto', style: 'short' })
+    rtf = new Intl.RelativeTimeFormat(dateLocale(), { numeric: 'auto', style: 'short' })
   } catch {
-    return new Date(t).toLocaleString()
+    return new Date(t).toLocaleString(dateLocale())
   }
   if (abs < 45) return rtf.format(Math.round(diff), 'second')
   if (abs < 2700) return rtf.format(Math.round(diff / 60), 'minute')
@@ -177,7 +176,7 @@ export function relTime(iso: string | number | null | undefined): string {
 export function fullTime(iso: string | number | null | undefined): string {
   if (!iso) return ''
   const t = typeof iso === 'number' ? iso : Date.parse(iso)
-  return Number.isFinite(t) ? new Date(t).toLocaleString(LOCALE) : ''
+  return Number.isFinite(t) ? new Date(t).toLocaleString(dateLocale()) : ''
 }
 
 /** A colored circle with initials: GitHub avatars are remote images frames may not load. */
