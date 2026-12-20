@@ -349,6 +349,9 @@ declare module 'orca' {
       input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused' }
       output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean }
     }
+    /** Reads the clipboard on the host and answers the PR link in it (never the raw text), or
+     *  why there is none. */
+    'clipboard.prRef': { output: { pr: { repo: string; number: number } | null; reason?: string } }
     /** The local workspace an agent would run in for this PR, if any. */
     'pr.agentWorkspace': {
       input: { repo: string; headRefName?: string }

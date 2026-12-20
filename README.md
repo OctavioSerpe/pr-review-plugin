@@ -28,7 +28,8 @@ The interface text is currently in Spanish. The screenshots show a made-up repos
 - **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
   - The color follows its checks: green when they pass, red when one fails, and yellow while they run or for a draft.
   - Hover over it for the PR title and checks. Click it, or press `Cmd+Option+Shift+R` (`Ctrl+Alt+Shift+R`), to open the PR in PR Review.
-- **Paste a link in the panel.** Paste a PR link or `owner/repo#123` into the search box or the repository box of the PR Review panel, then press Enter. The PR opens in a tab.
+- **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Abrir**, and the PR opens in a tab. The clipboard button next to it opens the PR link you copied in one click.
+- **Filter the list.** The search box below the bar filters the list by title, author or `#number`. In a narrow panel it moves to its own line.
 - Orca already uses `Cmd+Option+P` (collapse all projects) and `Cmd+Option+R` (rename workspace), so these shortcuts add Shift.
 
 ## Linear-Style Split & Unified Diffs

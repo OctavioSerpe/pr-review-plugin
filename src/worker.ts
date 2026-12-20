@@ -332,20 +332,34 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- commands
 
-  const openFromClipboard = async (): Promise<string> => {
+  /** The PR link on the clipboard, or why there is none. Only the parsed link leaves here. */
+  const clipboardPr = async (): Promise<
+    { found: { ref: RepoRef; number: number } } | { found: null; title: string; body: string; reason: string }
+  > => {
     let text: string
     try {
       text = await readClipboard(deps.run, deps.platform ?? process.platform, process.env)
     } catch (error) {
       const message = (error as Error).message
-      notify('No se pudo leer el portapapeles', message)
-      return message
+      return { found: null, title: 'No se pudo leer el portapapeles', body: message, reason: message }
     }
     const found = findPrRef(text)
-    if (!found) {
-      notify('No hay un link de PR en el portapapeles', 'Copiá un link como https://github.com/owner/repo/pull/123 (o owner/repo#123) y probá de nuevo.')
-      return 'No hay un link de PR en el portapapeles.'
+    if (found) return { found }
+    return {
+      found: null,
+      title: 'No hay un link de PR en el portapapeles',
+      body: 'Copiá un link como https://github.com/owner/repo/pull/123 (o owner/repo#123) y probá de nuevo.',
+      reason: 'No hay un link de PR en el portapapeles.'
     }
+  }
+
+  const openFromClipboard = async (): Promise<string> => {
+    const clip = await clipboardPr()
+    if (!clip.found) {
+      notify(clip.title, clip.body)
+      return clip.reason
+    }
+    const found = clip.found
     const slug = repoSlug(found.ref)
     const label = `${slug}#${found.number}`
     void repos.remember(slug).catch(() => undefined)
@@ -392,6 +406,12 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
 
   const disposables = [
+    // The panel's clipboard button: the panel opens the PR itself and shows its own messages.
+    orca.panels.handle('clipboard.prRef', async () => {
+      const clip = await clipboardPr()
+      if (!clip.found) return { pr: null, reason: `${clip.title}. ${clip.body}` }
+      return { pr: { repo: repoSlug(clip.found.ref), number: clip.found.number } }
+    }),
     orca.panels.handle('repo.context', async () => {
       try {
         await gh()

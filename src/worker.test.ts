@@ -1084,6 +1084,31 @@ test('Open PR from clipboard explains a clipboard without a PR link, or one it c
   await m3.deactivate()
 })
 
+test('the panel clipboard button gets only the PR link on the clipboard, with no notification', async () => {
+  const w = worker([[/^pbpaste ?$/, 'mirá esto: https://github.com/octo/demo/pull/7/files#diff-9a1 y avisame']], { host: quickHost() })
+  const mounted = await w.mount()
+  assert.deepEqual(await mounted.request('clipboard.prRef', undefined), { pr: { repo: 'octo/demo', number: 7 } })
+  assert.deepEqual(w.runner.calls[0], { file: 'pbpaste', args: [], input: undefined, cwd: undefined })
+  assert.deepEqual(paramsOf(mounted.host, 'notifications.show'), [])
+  assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+  await mounted.deactivate()
+
+  const noLink = worker([[/^pbpaste ?$/, 'notes, see https://github.com/octo/demo/issues/3']], { host: quickHost() })
+  const m2 = await noLink.mount()
+  const out = (await m2.request('clipboard.prRef', undefined)) as { pr: null; reason: string }
+  assert.equal(out.pr, null)
+  assert.match(out.reason, /^No hay un link de PR en el portapapeles\. Copiá un link como https:\/\/github\.com\/owner\/repo\/pull\/123/)
+  assert.deepEqual(paramsOf(m2.host, 'notifications.show'), [])
+  await m2.deactivate()
+
+  const broken = worker([[/^pbpaste ?$/, new Error('pbpaste: not allowed')]], { host: quickHost() })
+  const m3 = await broken.mount()
+  const failed = (await m3.request('clipboard.prRef', undefined)) as { pr: null; reason: string }
+  assert.equal(failed.pr, null)
+  assert.match(failed.reason, /^No se pudo leer el portapapeles\. /)
+  await m3.deactivate()
+})
+
 test('Open PR from clipboard with no local workspace notifies and hands the PR to the panel', async () => {
   const w = worker([[/^pbpaste ?$/, 'https://github.com/octo/demo/pull/7']], { host: noWorkspaceHost() })
   const mounted = await w.mount()

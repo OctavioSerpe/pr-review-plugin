@@ -411,6 +411,19 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .app { height: 100vh; display: flex; flex-direction: column; min-height: 0; }
 .list-head { padding: 10px 10px 8px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; flex: none; background: var(--bg); }
 .list-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.field { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+.field > .icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-fg); pointer-events: none; }
+.field > .input { padding-left: 28px; }
+.open-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.open-bar .input { height: 32px; border-color: color-mix(in srgb, var(--primary) 28%, var(--line-strong)); }
+.open-bar .btn { height: 32px; padding: 0 12px; }
+.open-bar .icon-btn { width: 32px; height: 32px; border-color: var(--line-strong); background: var(--surface); color: var(--fg); }
+.open-bar .icon-btn:hover:not(:disabled) { background: var(--surface-3); }
+.list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.list-filters .field { flex: 1 1 240px; }
+.list-title-text { white-space: nowrap; flex: none; }
+.list-title .follow, .list-title .follow .ellipsis { min-width: 0; white-space: nowrap; }
+.list-foot { white-space: nowrap; }
 .follow { font-size: 11px; color: var(--muted-fg); display: inline-flex; align-items: center; gap: 3px; }
 .follow.on { color: var(--primary); }
 .list-body { flex: 1; overflow: auto; min-height: 0; }

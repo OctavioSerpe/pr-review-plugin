@@ -4,6 +4,7 @@ import type { PrSummary, RepoContext, RepoOption } from '../protocol.ts'
 import { findPrRef, parseRepoSlug, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
+import { LINK_PLACEHOLDERS, linkState, pickPlaceholder, SEARCH_PLACEHOLDERS } from './openBar.ts'
 import { checksBadge, PrView, reviewBadge } from './prView.ts'
 
 type Filter = 'open' | 'draft' | 'closed'
@@ -36,6 +37,27 @@ export function filterPrs(prs: PrSummary[], filter: Filter, search: string): PrS
   })
 }
 
+let measureCtx: CanvasRenderingContext2D | null | undefined
+
+/** Rendered width of `text` in `input`'s font. */
+function textWidth(input: HTMLInputElement, text: string): number {
+  const style = getComputedStyle(input)
+  if (measureCtx === undefined) measureCtx = document.createElement('canvas').getContext('2d')
+  if (!measureCtx) return text.length * (parseFloat(style.fontSize) || 13) * 0.6
+  measureCtx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+  return measureCtx.measureText(text).width
+}
+
+/** Gives `input` the longest placeholder that fits its current width. */
+function fitPlaceholder(input: HTMLInputElement, options: readonly string[]): void {
+  const style = getComputedStyle(input)
+  // Room for the text: the box minus padding, and minus the clear button of a search input.
+  const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (input.type === 'search' ? 18 : 0)
+  if (room <= 0) return // not laid out yet
+  const next = pickPlaceholder(options, room, (text) => textWidth(input, text))
+  if (input.placeholder !== next) input.placeholder = next
+}
+
 function stateIcon(pr: PrSummary): SVGSVGElement {
   if (pr.state === 'MERGED') return icon('merged', 16, 'state-icon c-purple')
   if (pr.state === 'CLOSED') return icon('closed', 16, 'state-icon c-red')
@@ -56,6 +78,20 @@ export class PanelApp {
   private activeNumber: number | null = null
   private listSeq = 0
   private listBody: HTMLElement | null = null
+  /** Text in the "open a PR" bar, kept across re-renders. */
+  private linkText = ''
+  private clipBusy = false
+  /** Inputs whose placeholder follows their width. */
+  private readonly placeholders = new WeakMap<Element, readonly string[]>()
+  private readonly fitter =
+    typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const options = this.placeholders.get(entry.target)
+            if (options) fitPlaceholder(entry.target as HTMLInputElement, options)
+          }
+        })
 
   constructor(root: HTMLElement) {
     this.root = root
@@ -96,6 +132,7 @@ export class PanelApp {
   private async openLink(ref: RepoRef, number: number): Promise<void> {
     const repo = repoSlug(ref)
     this.search = ''
+    this.linkText = ''
     this.setRepo(repo, false)
     this.activeNumber = number
     try {
@@ -106,6 +143,60 @@ export class PanelApp {
       toast(`No se pudo abrir la pestaña (${errorText(error)}). Lo abro acá.`, 'info')
     }
     this.showInline(repo, number)
+  }
+
+  /** The clipboard button: the worker reads the clipboard and answers only the PR link in it. */
+  private async openFromClipboard(): Promise<void> {
+    if (this.clipBusy) return
+    // Whichever clipboard button is on screen (the head may re-render meanwhile) shows the state.
+    const showBusy = (busy: boolean) => {
+      this.clipBusy = busy
+      this.root.querySelectorAll<HTMLButtonElement>('button[data-clip]').forEach((button) => {
+        button.disabled = busy
+        button.replaceChildren(busy ? h('span', { class: 'spinner' }) : icon('clipboard', 15))
+      })
+    }
+    showBusy(true)
+    let found: { ref: RepoRef; number: number } | null = null
+    try {
+      const out = await request('clipboard.prRef', undefined, { timeoutMs: 15_000 })
+      const ref = out.pr ? parseRepoSlug(out.pr.repo) : null
+      if (out.pr && ref) found = { ref, number: out.pr.number }
+      else toast(out.reason ?? 'No hay un link de PR en el portapapeles.', 'error')
+    } catch (error) {
+      toast(`No se pudo leer el portapapeles: ${errorText(error)}`, 'error')
+    } finally {
+      showBusy(false)
+    }
+    if (found) await this.openLink(found.ref, found.number)
+  }
+
+  /** Re-rendering replaces the inputs: put the caret back where the user was typing. */
+  private keepFocus(): () => void {
+    const active = document.activeElement
+    if (!(active instanceof HTMLInputElement) || !active.dataset.focusKey || !this.root.contains(active)) return () => undefined
+    const key = active.dataset.focusKey
+    const start = active.selectionStart
+    const end = active.selectionEnd
+    return () => {
+      const el = this.root.querySelector<HTMLInputElement>(`input[data-focus-key="${key}"]`)
+      if (!el || el === document.activeElement) return
+      el.focus()
+      if (start !== null && end !== null) {
+        try {
+          el.setSelectionRange(start, end)
+        } catch {
+          // inputs without a selection (none here today)
+        }
+      }
+    }
+  }
+
+  /** Tracks `input`'s width and shows the longest of `options` that fits. */
+  private fit(input: HTMLInputElement, options: readonly string[]): void {
+    input.placeholder = options[0] ?? ''
+    this.placeholders.set(input, options)
+    this.fitter?.observe(input)
   }
 
   private savePrefs(): void {
@@ -232,11 +323,60 @@ export class PanelApp {
 
   render(): void {
     if (this.view) return
+    const restore = this.keepFocus()
     this.headEl = h('div', { class: 'list-head' })
     this.listBody = h('div', { class: 'list-body' })
     this.root.replaceChildren(h('div', { class: 'app' }, this.headEl, this.listBody, this.footEl()))
     this.renderHead()
     this.renderList()
+    restore()
+  }
+
+  /** Full-width bar to paste any PR link (or owner/repo#123), with "Abrir" and a clipboard button. */
+  private openBar(): HTMLElement {
+    const input = h('input', {
+      class: 'input',
+      value: this.linkText,
+      'aria-label': 'URL de un PR de GitHub u owner/repo#123',
+      spellcheck: 'false',
+      autocomplete: 'off',
+      'data-focus-key': 'link'
+    }) as HTMLInputElement
+    const openBtn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Abrir') as HTMLButtonElement
+    const clipBtn = h(
+      'button',
+      { class: 'icon-btn', type: 'button', title: 'Abrir PR del portapapeles', 'aria-label': 'Abrir PR del portapapeles', 'data-clip': true, disabled: this.clipBusy },
+      this.clipBusy ? h('span', { class: 'spinner' }) : icon('clipboard', 15)
+    ) as HTMLButtonElement
+    const sync = () => {
+      const state = linkState(this.linkText)
+      openBtn.disabled = state.kind !== 'pr'
+      openBtn.title = state.kind === 'pr' ? `Abrir ${state.label} en PR Review` : 'Pegá la URL de un PR de GitHub u owner/repo#123'
+    }
+    const submit = () => {
+      const state = linkState(this.linkText)
+      if (state.kind === 'pr') void this.openLink(state.ref, state.number)
+      else if (state.kind === 'invalid') toast('No encuentro un link de PR. Usá https://github.com/owner/repo/pull/123 u owner/repo#123.', 'error')
+    }
+    input.addEventListener('input', () => {
+      this.linkText = input.value
+      sync()
+    })
+    input.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        submit()
+      } else if (e.key === 'Escape' && input.value) {
+        input.value = ''
+        this.linkText = ''
+        sync()
+      }
+    })
+    openBtn.addEventListener('click', submit)
+    clipBtn.addEventListener('click', () => void this.openFromClipboard())
+    sync()
+    this.fit(input, LINK_PLACEHOLDERS)
+    return h('div', { class: 'open-bar' }, h('div', { class: 'field' }, icon('link', 14), input), clipBtn, openBtn)
   }
 
   private repoSelect(): HTMLElement {
@@ -275,6 +415,8 @@ export class PanelApp {
 
   private renderHead(): void {
     if (!this.headEl) return
+    const restore = this.keepFocus()
+    this.fitter?.disconnect() // the old inputs are about to go
     const ctx = this.ctx
     const following = this.prefs.follow && Boolean(ctx?.current)
     const custom = h('input', {
@@ -302,11 +444,12 @@ export class PanelApp {
     })
     const searchInput = h('input', {
       class: 'input',
-      placeholder: 'Buscar por título, autor, #número o link de PR',
       value: this.search,
-      'aria-label': 'Buscar PRs',
-      type: 'search'
+      'aria-label': 'Filtrar la lista por título, autor o #número',
+      type: 'search',
+      'data-focus-key': 'search'
     }) as HTMLInputElement
+    this.fit(searchInput, SEARCH_PLACEHOLDERS)
     searchInput.addEventListener('input', () => {
       this.search = searchInput.value
       this.renderList()
@@ -346,7 +489,7 @@ export class PanelApp {
         'div',
         { class: 'list-title' },
         icon('pr', 15),
-        'Pull requests',
+        h('span', { class: 'list-title-text' }, 'Pull requests'),
         h('span', { class: 'grow' }),
         ctx?.current
           ? h(
@@ -364,16 +507,24 @@ export class PanelApp {
                 }
               },
               icon('pin', 11),
-              following ? 'Siguiendo workspace' : 'Seguir workspace'
+              h('span', { class: 'ellipsis' }, following ? 'Siguiendo workspace' : 'Seguir workspace')
             )
           : null
       ),
+      this.openBar(),
       h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: 'Refrescar', 'aria-label': 'Refrescar', onClick: () => void this.loadContext(true) }, icon('refresh', 14)), this.themeBtn),
       this.customOpen || !this.prefs.repo
         ? h('div', { class: 'row' }, custom, h('button', { class: 'btn btn-sm', onClick: go }, 'Ir'))
         : null,
-      h('div', { class: 'row' }, h('div', { class: 'seg' }, seg('open', 'Abiertos'), seg('draft', 'Drafts'), seg('closed', 'Cerrados')), searchInput)
+      // The search wraps onto its own full-width line when the panel is too narrow for both.
+      h(
+        'div',
+        { class: 'list-filters' },
+        h('div', { class: 'seg' }, seg('open', 'Abiertos'), seg('draft', 'Drafts'), seg('closed', 'Cerrados')),
+        h('div', { class: 'field' }, icon('search', 13), searchInput)
+      )
     )
+    restore()
     if (this.customOpen) requestAnimationFrame(() => custom.focus())
   }
 
@@ -441,7 +592,7 @@ export class PanelApp {
       return
     }
     if (!this.prefs.repo) {
-      body.replaceChildren(h('div', { class: 'empty' }, icon('branch', 22), h('div', null, 'Abrí un workspace de un repo de GitHub o escribí owner/repo.')))
+      body.replaceChildren(h('div', { class: 'empty' }, icon('branch', 22), h('div', null, 'Abrí un workspace de un repo de GitHub, elegí un repo arriba o pegá la URL de un PR.')))
       return
     }
     if (this.loading && this.prs.length === 0) {
