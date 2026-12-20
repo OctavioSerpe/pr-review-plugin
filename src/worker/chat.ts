@@ -1,0 +1,653 @@
+// The agent chat beside a PR: one headless CLI turn per message (Claude, Codex, Antigravity or
+// Devin, see agents.ts), history in orca.storage, streaming to frames with coalesced posts.
+import { randomUUID } from 'node:crypto'
+import { attachmentLabel } from '../shared/attach.ts'
+import type { OrcaWorkerApi } from 'orca/worker'
+import type {
+  AgentChoice,
+  AgentId,
+  AgentStamp,
+  ChatAttachment,
+  ChatHistory,
+  ChatMessage,
+  ChatRunStatus,
+  DiffFileWire,
+  PrDetail
+} from '../protocol.ts'
+import { AGENTS, agentStampLabel, isAgentId, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
+import type { Spawner, StreamingChild } from './exec.ts'
+import type { StreamEvent } from './streams.ts'
+
+export { activityLabel, createStreamParser, type StreamEvent } from './streams.ts'
+
+// ---------------------------------------------------------------------------------------------
+// prompts
+
+const BODY_BUDGET = 8_000
+const DIFF_BUDGET = 60_000
+const FILE_BUDGET = 10_000
+
+function truncate(text: string, max: number, note = '…(truncado)'): string {
+  return text.length > max ? `${text.slice(0, max)}\n${note}` : text
+}
+
+export function languageOf(path: string): string {
+  const ext = path.split('.').pop()?.toLowerCase() ?? ''
+  const map: Record<string, string> = {
+    ts: 'ts',
+    tsx: 'tsx',
+    js: 'js',
+    jsx: 'jsx',
+    mjs: 'js',
+    py: 'python',
+    rb: 'ruby',
+    go: 'go',
+    rs: 'rust',
+    java: 'java',
+    kt: 'kotlin',
+    swift: 'swift',
+    css: 'css',
+    scss: 'scss',
+    html: 'html',
+    json: 'json',
+    md: 'markdown',
+    mdx: 'mdx',
+    yml: 'yaml',
+    yaml: 'yaml',
+    sh: 'bash',
+    sql: 'sql'
+  }
+  return map[ext] ?? ''
+}
+
+export function systemPrompt(slug: string, number: number, hasCheckout: boolean): string {
+  return [
+    `You are a code-review assistant embedded in Orca's PR Review plugin, helping the user review GitHub pull request ${slug}#${number}.`,
+    'The PR context (description, changed files and diff) is included in the conversation.',
+    hasCheckout
+      ? 'Your working directory is a local checkout of this repository: you may read files there to answer, but never modify files and never run commands that change anything.'
+      : 'Your working directory is not a checkout of this repository: answer from the PR context.',
+    'Answer in the same language the user writes in, concisely, using GitHub-flavored Markdown.',
+    'When you suggest review comments, write them so they can be pasted directly into GitHub.'
+  ].join(' ')
+}
+
+/** `src/a.ts`, `src/a.ts:10` or `src/a.ts:10-16`: how chips and history show an attachment. */
+export { attachmentLabel }
+
+const ATTACH_DIFF_BUDGET = 30_000
+const ATTACH_TOTAL_BUDGET = 90_000
+
+function attachmentParts(
+  attachments: ChatAttachment[],
+  files: DiffFileWire[] | null,
+  fileTexts: Map<string, string> | undefined
+): string[] {
+  const parts: string[] = []
+  let used = 0
+  for (const a of attachments) {
+    if (a.kind === 'file') {
+      const diff = files?.find((f) => f.path === a.path)
+      parts.push(`## File the user tagged: \`${a.path}\``)
+      if (diff) {
+        parts.push(`Status: ${diff.status} (+${diff.additions} −${diff.deletions})${diff.binary ? ' [binary]' : ''}`)
+        if (diff.patch && used < ATTACH_TOTAL_BUDGET) {
+          const patch = truncate(diff.patch, ATTACH_DIFF_BUDGET, '… (file diff truncated)')
+          used += patch.length
+          parts.push('Its diff in this PR:', '```diff', patch, '```')
+        }
+      } else {
+        parts.push('_(This file is not in the PR diff.)_')
+      }
+      const text = fileTexts?.get(a.path)
+      if (text !== undefined && used + text.length <= ATTACH_TOTAL_BUDGET) {
+        used += text.length
+        parts.push('Its full content at the PR head:', '```' + languageOf(a.path), text, '```')
+      }
+      parts.push('')
+      continue
+    }
+    const start = a.startLine ?? 1
+    const end = a.endLine ?? start
+    const range = start === end ? `line ${start}` : `lines ${start}–${end}`
+    const code = truncate(a.code ?? '', 20_000)
+    used += code.length
+    parts.push(
+      '## Code the user is asking about',
+      `\`${a.path}\`, ${range} (${a.side === 'LEFT' ? 'base/old' : 'head/new'} side)${a.hunkHeader ? ` in hunk \`${a.hunkHeader}\`` : ''}:`,
+      '```' + (a.code?.startsWith('@@') ? 'diff' : languageOf(a.path)),
+      code,
+      '```',
+      ''
+    )
+  }
+  return parts
+}
+
+export function buildPrompt(options: {
+  slug: string
+  pr: PrDetail | null
+  files: DiffFileWire[] | null
+  question: string
+  attachments?: ChatAttachment[]
+  fileTexts?: Map<string, string>
+  includeContext: boolean
+  updatedSinceLastTurn?: boolean
+  /** The earlier conversation, for a CLI session that starts mid-chat. */
+  recap?: string
+}): string {
+  const parts: string[] = []
+  const { pr, files } = options
+  if (options.includeContext && pr) {
+    if (options.updatedSinceLastTurn) {
+      parts.push('_The PR has new commits since we last talked; this is the updated context._\n')
+    }
+    parts.push(
+      '# Pull request context',
+      `Repository: ${options.slug}`,
+      `PR #${pr.number}: ${pr.title}`,
+      `URL: ${pr.url}`,
+      `Author: @${pr.author} · State: ${pr.isDraft ? 'DRAFT' : pr.state} · Branches: ${pr.headRefName} → ${pr.baseRefName}`,
+      `Size: +${pr.additions} −${pr.deletions} in ${pr.changedFiles || files?.length || 0} files · Head commit: ${pr.headRefOid}`,
+      '',
+      '## Description',
+      truncate(pr.body.trim() || '_(no description)_', BODY_BUDGET),
+      ''
+    )
+    const commits = pr.commits ?? []
+    if (commits.length > 0) {
+      parts.push(`## Commits (${commits.length})`)
+      for (const c of commits.slice(-50)) parts.push(`- ${c.oid.slice(0, 7)} ${c.headline} (@${c.author})`)
+      if (commits.length > 50) parts.push(`- …and ${commits.length - 50} earlier commits`)
+      parts.push('')
+    }
+    if (files && files.length > 0) {
+      parts.push('## Changed files')
+      for (const f of files.slice(0, 300)) {
+        const renamed = f.oldPath && f.oldPath !== f.path ? ` (from ${f.oldPath})` : ''
+        parts.push(`- ${f.status} ${f.path}${renamed} (+${f.additions} −${f.deletions})${f.binary ? ' [binary]' : ''}`)
+      }
+      if (files.length > 300) parts.push(`- …and ${files.length - 300} more files`)
+      parts.push('', '## Diff (may be truncated)', '```diff')
+      let used = 0
+      let cut = false
+      for (const f of files) {
+        if (f.binary || !f.patch) continue
+        const header = `--- ${f.oldPath || f.path}\n+++ ${f.path}\n`
+        const patch = truncate(f.patch, FILE_BUDGET, '… (file diff truncated)')
+        if (used + header.length + patch.length > DIFF_BUDGET) {
+          cut = true
+          break
+        }
+        parts.push(header + patch)
+        used += header.length + patch.length
+      }
+      parts.push('```')
+      if (cut) parts.push('_(Diff truncated for length; read the files in the checkout or ask for a specific file.)_')
+      parts.push('')
+    }
+  }
+  if (options.recap) parts.push(options.recap, '')
+  if (options.attachments && options.attachments.length > 0) {
+    parts.push(...attachmentParts(options.attachments, files, options.fileTexts))
+  }
+  if (parts.length > 0) parts.push('## Question')
+  parts.push(options.question.trim())
+  return parts.join('\n').trim()
+}
+
+const CANCELLED_TEXT = '_(cancelado)_'
+const RECAP_BUDGET = 24_000
+const RECAP_MESSAGE_CHARS = 3_000
+
+/** The chat so far, newest kept first within a budget, for an agent that did not see it: after
+ *  switching agents, when a session was lost, and on every turn of an agent without sessions. */
+export function conversationRecap(messages: ChatMessage[], budget = RECAP_BUDGET): string {
+  const usable = messages.filter((m) => m.text.trim() && m.text !== CANCELLED_TEXT)
+  const kept: string[] = []
+  let used = 0
+  let i = usable.length - 1
+  for (; i >= 0; i--) {
+    const m = usable[i]
+    const who = m.role === 'user' ? 'User' : `Assistant${m.by ? ` (${m.by.label})` : ''}`
+    const context = m.context ? ` [about ${m.context}]` : ''
+    const body = truncate(m.text.trim(), RECAP_MESSAGE_CHARS, '…(cut)')
+    const entry = `**${who}**${context}: ${body}`
+    if (kept.length > 0 && used + entry.length > budget) break
+    kept.unshift(entry)
+    used += entry.length
+  }
+  if (kept.length === 0) return ''
+  const omitted = i + 1
+  return [
+    '# Earlier conversation about this PR',
+    'You are joining an ongoing review chat (possibly answered by another agent). The last messages, oldest first:',
+    ...(omitted > 0 ? [`_(${omitted} earlier messages left out)_`] : []),
+    '',
+    kept.join('\n\n')
+  ].join('\n')
+}
+
+/** Node timers keep the process alive; a worker (and the tests) should not wait on these. */
+function unref<T>(timer: T): T {
+  ;(timer as { unref?: () => void }).unref?.()
+  return timer
+}
+
+// ---------------------------------------------------------------------------------------------
+// runs
+
+/** Stderr's last lines without the CLIs' routine warnings, for an error bubble. */
+function lastLines(stderr: string): string {
+  return stderr
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() && !/^\S*\s*WARN\b/.test(l))
+    .slice(-6)
+    .join('\n')
+}
+
+/** On Default, the label names the model the CLI reported (`Claude · Opus 5.5`). */
+function stampWithReported(by: AgentStamp, reported: string | null): AgentStamp {
+  if (by.model || !reported) return by
+  return { ...by, label: agentStampLabel(by.agent, prettyModel(reported), by.effort) }
+}
+
+const MAX_MESSAGES = 120
+const MAX_MESSAGE_CHARS = 120_000
+const MAX_POST_CHARS = 60_000
+const RUN_TIMEOUT_MS = 15 * 60_000
+
+export interface ChatContext {
+  slug: string
+  number: number
+  pr: PrDetail | null
+  files: DiffFileWire[] | null
+  /** Full text of files the user tagged with @, by path. */
+  fileTexts?: Map<string, string>
+  /** Local checkout to run in, or null. */
+  cwd: string | null
+  fallbackCwd: string
+}
+
+export interface ChatDeps {
+  orca: OrcaWorkerApi
+  spawn: Spawner
+  /** The CLI binary for an agent (rejects when it is not installed). */
+  resolve: (agent: AgentId) => Promise<string>
+  /** Claude's model when the user picked none (the `chatModel` setting). */
+  model: () => Promise<string | null>
+  /** An agent's model list, for labels and effort variants (null: unknown). */
+  catalog?: (agent: AgentId) => Promise<CatalogModel[] | null>
+  flushMs?: number
+}
+
+interface Run {
+  runId: string
+  key: string
+  child: StreamingChild | null
+  text: string
+  pending: string
+  activity: string | null
+  activityDirty: boolean
+  seq: number
+  timer: ReturnType<typeof setTimeout> | null
+  deadline: ReturnType<typeof setTimeout> | null
+  cancelled: boolean
+  finished: boolean
+  sessionId: string | null
+  stderr: string
+  resultError: string | null
+  by: AgentStamp
+  /** The model the CLI said it runs, when the user left it on Default. */
+  reportedModel: string | null
+}
+
+export function emptyHistory(): ChatHistory {
+  return { sessionId: null, contextHeadOid: null, agent: null, messages: [] }
+}
+
+function sanitizeHistory(value: unknown): ChatHistory {
+  if (!value || typeof value !== 'object') return emptyHistory()
+  const v = value as Partial<ChatHistory>
+  return {
+    sessionId: typeof v.sessionId === 'string' ? v.sessionId : null,
+    contextHeadOid: typeof v.contextHeadOid === 'string' ? v.contextHeadOid : null,
+    agent: isAgentId(v.agent) ? v.agent : null,
+    messages: Array.isArray(v.messages) ? v.messages.filter((m) => m && typeof m.text === 'string') : []
+  }
+}
+
+export class ChatManager {
+  private runs = new Map<string, Run>()
+  private byKey = new Map<string, string>()
+
+  private readonly deps: ChatDeps
+
+  constructor(deps: ChatDeps) {
+    this.deps = deps
+  }
+
+  async history(key: string): Promise<ChatHistory> {
+    return sanitizeHistory(await this.deps.orca.storage.get(key).catch(() => null))
+  }
+
+  private async save(key: string, history: ChatHistory): Promise<void> {
+    const messages = history.messages.slice(-MAX_MESSAGES).map((m) =>
+      m.text.length > MAX_MESSAGE_CHARS ? { ...m, text: `${m.text.slice(0, MAX_MESSAGE_CHARS)}\n…` } : m
+    )
+    await this.deps.orca.storage.set(key, { ...history, messages } as unknown as never)
+  }
+
+  async clear(key: string): Promise<void> {
+    const runId = this.byKey.get(key)
+    if (runId) this.cancel(runId)
+    await this.deps.orca.storage.delete(key)
+  }
+
+  runningRunId(key: string): string | null {
+    return this.isRunning(key) ? (this.byKey.get(key) ?? null) : null
+  }
+
+  isRunning(key: string): boolean {
+    const runId = this.byKey.get(key)
+    return Boolean(runId && this.runs.get(runId) && !this.runs.get(runId)?.finished)
+  }
+
+  status(runId: string): ChatRunStatus | null {
+    const run = this.runs.get(runId)
+    if (!run) return null
+    return {
+      runId,
+      key: run.key,
+      running: !run.finished,
+      text: run.text,
+      seq: run.seq,
+      activity: run.activity
+    }
+  }
+
+  cancel(runId: string): boolean {
+    const run = this.runs.get(runId)
+    if (!run || run.finished) return false
+    run.cancelled = true
+    const child = run.child
+    if (child) {
+      child.kill('SIGTERM')
+      unref(
+        setTimeout(() => {
+          if (!run.finished) child.kill('SIGKILL')
+        }, 2_000)
+      )
+    }
+    return true
+  }
+
+  dispose(): void {
+    for (const run of this.runs.values()) {
+      if (!run.finished) {
+        run.cancelled = true
+        run.child?.kill('SIGTERM')
+      }
+    }
+  }
+
+  private flush(run: Run): void {
+    if (run.timer) {
+      clearTimeout(run.timer)
+      run.timer = null
+    }
+    if (!run.pending && !run.activityDirty) return
+    let rest = run.pending
+    run.pending = ''
+    do {
+      const delta = rest.slice(0, MAX_POST_CHARS)
+      rest = rest.slice(MAX_POST_CHARS)
+      run.seq++
+      const payload: { runId: string; key: string; seq: number; delta: string; activity?: string } = {
+        runId: run.runId,
+        key: run.key,
+        seq: run.seq,
+        delta
+      }
+      if (run.activityDirty && run.activity) payload.activity = run.activity
+      run.activityDirty = false
+      this.deps.orca.panels.post('chat.delta', payload)
+    } while (rest.length > 0)
+  }
+
+  private schedule(run: Run): void {
+    if (run.timer) return
+    run.timer = setTimeout(() => this.flush(run), this.deps.flushMs ?? 150)
+  }
+
+  /** Starts a reply and answers at once; text arrives as `chat.delta`, then `chat.done`. */
+  async send(
+    key: string,
+    question: string,
+    attachments: ChatAttachment[],
+    context: ChatContext,
+    choice?: AgentChoice | null
+  ): Promise<{ runId: string; message: ChatMessage; by: AgentStamp }> {
+    if (this.isRunning(key)) {
+      throw Object.assign(new Error('Ya hay una respuesta en curso para este PR.'), { code: 'conflict' })
+    }
+    const agent: AgentId = choice?.agent ?? 'claude'
+    const spec = AGENTS[agent]
+    const bin = await this.deps.resolve(agent)
+    const picked = choice?.model ?? (agent === 'claude' ? await this.deps.model().catch(() => null) : null)
+    const catalog = picked && this.deps.catalog ? await this.deps.catalog(agent).catch(() => null) : null
+    const chosen = modelArgs(agent, picked, choice?.effort ?? null, catalog)
+    const entry = picked ? catalog?.find((m) => m.id === picked) : undefined
+    const by: AgentStamp = {
+      agent,
+      model: picked,
+      effort: chosen.applied,
+      label: agentStampLabel(agent, entry?.label ?? (picked ? prettyModel(picked) : null), chosen.applied)
+    }
+
+    const history = await this.history(key)
+    const earlier = history.messages.slice()
+    // Another agent's session means nothing to this one: start fresh and hand it the chat so far.
+    if ((history.agent ?? 'claude') !== agent) {
+      history.sessionId = null
+      history.contextHeadOid = null
+    }
+    history.agent = agent
+    if (!spec.resumable) history.sessionId = null
+    const message: ChatMessage = {
+      id: randomUUID(),
+      role: 'user',
+      text: question,
+      ts: Date.now(),
+      ...(attachments.length > 0 ? { context: attachments.map(attachmentLabel).join(' · ') } : {})
+    }
+    history.messages.push(message)
+    await this.save(key, history)
+
+    const run: Run = {
+      runId: randomUUID(),
+      key,
+      child: null,
+      text: '',
+      pending: '',
+      activity: null,
+      activityDirty: false,
+      seq: 0,
+      timer: null,
+      deadline: null,
+      cancelled: false,
+      finished: false,
+      sessionId: null,
+      stderr: '',
+      resultError: null,
+      by,
+      reportedModel: null
+    }
+    this.runs.set(run.runId, run)
+    this.byKey.set(key, run.runId)
+
+    const headOid = context.pr?.headRefOid ?? null
+    const system = systemPrompt(context.slug, context.number, Boolean(context.cwd))
+    const attempt = (opts: { resume: string | null; partial: boolean; retries: number }) => {
+      const includeContext = !opts.resume || (headOid !== null && history.contextHeadOid !== headOid)
+      const prompt = buildPrompt({
+        slug: context.slug,
+        pr: context.pr,
+        files: context.files,
+        question,
+        attachments,
+        fileTexts: context.fileTexts,
+        includeContext,
+        updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
+        recap: opts.resume ? undefined : conversationRecap(earlier)
+      })
+      const plan = planTurn(agent, {
+        prompt,
+        system,
+        model: chosen.model,
+        effort: chosen.effort,
+        resume: opts.resume,
+        partial: opts.partial
+      })
+      const parser = plan.parser()
+      let child: StreamingChild
+      try {
+        child = this.deps.spawn(bin, plan.args, { cwd: context.cwd ?? context.fallbackCwd })
+      } catch (error) {
+        void this.finish(run, history, 'error', `No se pudo iniciar ${spec.label}: ${(error as Error).message}`, null)
+        return
+      }
+      run.child = child
+      const onEvents = (events: StreamEvent[]) => {
+        for (const event of events) {
+          if (event.kind === 'session') run.sessionId = event.sessionId
+          else if (event.kind === 'model') run.reportedModel = event.model
+          else if (event.kind === 'delta') {
+            run.text += event.text
+            run.pending += event.text
+            this.schedule(run)
+          } else if (event.kind === 'activity') {
+            run.activity = event.label
+            run.activityDirty = true
+            this.schedule(run)
+          } else if (event.kind === 'result') {
+            if (event.sessionId) run.sessionId = event.sessionId
+            if (event.isError) run.resultError = event.text || 'El agente terminó con un error.'
+            else if (!run.text && event.text) {
+              run.text = event.text
+              run.pending += event.text
+            }
+          }
+        }
+      }
+      child.stdout?.on('data', (chunk) => onEvents(parser.push(chunk.toString())))
+      child.stderr?.on('data', (chunk) => {
+        run.stderr = (run.stderr + chunk.toString()).slice(-8_000)
+      })
+      child.on('error', (error) => {
+        if (run.finished) return
+        void this.finish(run, history, 'error', `${spec.bin}: ${error.message}`, null)
+      })
+      child.on('close', (code) => {
+        if (run.finished || run.child !== child) return
+        onEvents(parser.end())
+        if (run.cancelled) {
+          void this.finish(run, history, 'cancelled', null, includeContext ? headOid : undefined)
+          return
+        }
+        const failed = code !== 0 || run.resultError !== null
+        if (failed && !run.text && opts.retries > 0) {
+          const err = run.stderr
+          // Older Claude Code builds lack partial messages: ask again without them.
+          if (agent === 'claude' && opts.partial && /include-partial-messages/.test(err)) {
+            run.stderr = ''
+            attempt({ ...opts, partial: false, retries: opts.retries - 1 })
+            return
+          }
+          // The CLI lost the session (expired, deleted): start a new one that gets the chat so far.
+          if (opts.resume && /session|conversation|thread/i.test(err + (run.resultError ?? ''))) {
+            run.stderr = ''
+            run.resultError = null
+            run.sessionId = null
+            history.sessionId = null
+            attempt({ ...opts, resume: null, retries: opts.retries - 1 })
+            return
+          }
+        }
+        const detail = () => run.resultError ?? (lastLines(run.stderr) || `${spec.bin} salió con código ${code}`)
+        if (failed && !run.text) {
+          void this.finish(run, history, 'error', detail(), null)
+          return
+        }
+        void this.finish(run, history, failed ? 'error' : 'done', failed ? detail() : null, includeContext ? headOid : undefined)
+      })
+      child.stdin?.on?.('error', () => {})
+      child.stdin?.end(plan.input)
+    }
+
+    run.deadline = unref(
+      setTimeout(() => {
+        if (!run.finished) {
+          run.resultError = 'Se agotó el tiempo de respuesta (15 min).'
+          this.cancel(run.runId)
+        }
+      }, RUN_TIMEOUT_MS)
+    )
+
+    attempt({ resume: spec.resumable ? history.sessionId : null, partial: true, retries: 2 })
+    return { runId: run.runId, message, by }
+  }
+
+  private async finish(
+    run: Run,
+    history: ChatHistory,
+    status: 'done' | 'error' | 'cancelled',
+    error: string | null,
+    contextHeadOid: string | null | undefined
+  ): Promise<void> {
+    if (run.finished) return
+    run.finished = true
+    if (run.deadline) clearTimeout(run.deadline)
+    this.flush(run)
+    if (this.byKey.get(run.key) === run.runId) this.byKey.delete(run.key)
+    let message: ChatMessage | null = null
+    if (run.text || status !== 'error') {
+      message = {
+        id: randomUUID(),
+        role: 'assistant',
+        text: run.text.trimEnd() || (status === 'cancelled' ? CANCELLED_TEXT : ''),
+        ts: Date.now(),
+        status,
+        by: stampWithReported(run.by, run.reportedModel)
+      }
+      history.messages.push(message)
+    }
+    if (run.sessionId && AGENTS[run.by.agent].resumable) history.sessionId = run.sessionId
+    if (contextHeadOid !== undefined && contextHeadOid !== null && status !== 'error') {
+      history.contextHeadOid = contextHeadOid
+    }
+    try {
+      await this.save(run.key, history)
+    } catch (e) {
+      this.deps.orca.log(`saving chat failed: ${(e as Error).message}`)
+    }
+    if (status === 'error') {
+      this.deps.orca.panels.post('chat.error', {
+        runId: run.runId,
+        key: run.key,
+        error: error ?? 'Error desconocido',
+        message
+      })
+    } else if (message) {
+      this.deps.orca.panels.post('chat.done', {
+        runId: run.runId,
+        key: run.key,
+        message,
+        sessionId: history.sessionId
+      })
+    }
+    // Keep the finished run a while so a late `chat.status` still finds its text.
+    unref(setTimeout(() => this.runs.delete(run.runId), 60_000))
+  }
+}

@@ -1,0 +1,516 @@
+// The plugin's worker: every GitHub call (through `gh`) and every agent call (Claude, Codex,
+// Antigravity or Devin CLIs) happens here, never in a frame. Frames ask with `orca.plugin.request`; chat text streams back
+// with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
+import { tmpdir } from 'node:os'
+import type { OrcaWorkerApi } from 'orca/worker'
+import type { AgentChoice, AgentId, ChatAttachment, DiffFileWire, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
+import { parseDiff } from './shared/diff.ts'
+import { chatKey, parseRepoSlug, prKey, repoSlug, type RepoRef } from './shared/keys.ts'
+import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
+import { ChatManager } from './worker/chat.ts'
+import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
+import { GitHub, contentsPath } from './worker/github.ts'
+import { writePointer } from './worker/pointer.ts'
+import { Repos } from './worker/repos.ts'
+
+export interface WorkerDeps {
+  run: Runner
+  spawn: Spawner
+  /** Overrides binary lookup (tests). */
+  resolve?: (name: string, override?: string | null) => Promise<string>
+  /** How long chat deltas coalesce before a post (tests shorten it). */
+  flushMs?: number
+}
+
+/** Largest patch text in one `pr.diff` answer (answers may be 1 MiB). */
+export const DIFF_PAGE_CHARS = 700_000
+const DIFF_TTL_MS = 60_000
+const PR_TTL_MS = 60_000
+const REVIEW_EVENTS: ReviewEvent[] = ['COMMENT', 'APPROVE', 'REQUEST_CHANGES']
+const MERGE_METHODS: MergeMethod[] = ['squash', 'merge', 'rebase']
+const SHA_RE = /^[0-9a-f]{7,64}$/i
+/** Largest file text `pr.file` answers (answers may be 1 MiB). */
+const FILE_MAX_CHARS = 800_000
+const MAX_ATTACHMENTS = 12
+
+function fail(code: string, message: string): never {
+  throw Object.assign(new Error(message), { code })
+}
+
+function refOf(input: { repo?: unknown } | undefined): RepoRef {
+  const ref = typeof input?.repo === 'string' ? parseRepoSlug(input.repo) : null
+  if (!ref) fail('invalid_params', `Repositorio inválido: ${String(input?.repo ?? '')}. Usá owner/repo.`)
+  return ref
+}
+
+function numberOf(input: { number?: unknown } | undefined): number {
+  const n = input?.number
+  if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) fail('invalid_params', 'Número de PR inválido.')
+  return n
+}
+
+function textOf(value: unknown, what: string, max = 65_000): string {
+  if (typeof value !== 'string' || !value.trim()) fail('invalid_params', `${what} está vacío.`)
+  if (value.length > max) fail('invalid_params', `${what} es demasiado largo.`)
+  return value
+}
+
+function validComment(c: InlineCommentInput): InlineCommentInput {
+  if (!c || typeof c.path !== 'string' || !c.path) fail('invalid_params', 'Comentario sin archivo.')
+  if (!Number.isInteger(c.line) || c.line <= 0) fail('invalid_params', `Línea inválida en ${c.path}.`)
+  if (c.side !== 'LEFT' && c.side !== 'RIGHT') fail('invalid_params', 'Lado del diff inválido.')
+  if (c.startLine !== undefined && (!Number.isInteger(c.startLine) || c.startLine <= 0)) {
+    fail('invalid_params', `Rango inválido en ${c.path}.`)
+  }
+  const startSide = c.startSide === 'LEFT' ? 'LEFT' : c.startSide === 'RIGHT' ? 'RIGHT' : c.side
+  const isRange = c.startLine !== undefined && (c.startLine !== c.line || startSide !== c.side)
+  return {
+    path: c.path,
+    line: c.line,
+    side: c.side,
+    body: textOf(c.body, 'El comentario'),
+    ...(isRange ? { startLine: c.startLine, startSide } : {})
+  }
+}
+
+/** Attachments as the frame sent them, trimmed to sane sizes; anything malformed is dropped. */
+export function validAttachments(value: unknown): ChatAttachment[] {
+  if (!Array.isArray(value)) return []
+  const out: ChatAttachment[] = []
+  for (const raw of value.slice(0, MAX_ATTACHMENTS) as Partial<ChatAttachment>[]) {
+    if (!raw || typeof raw.path !== 'string' || !raw.path || raw.path.length > 1000) continue
+    if (raw.kind === 'file') {
+      out.push({ kind: 'file', path: raw.path })
+      continue
+    }
+    if (raw.kind !== 'lines') continue
+    const start = Number.isInteger(raw.startLine) && (raw.startLine as number) > 0 ? (raw.startLine as number) : null
+    const end = Number.isInteger(raw.endLine) && (raw.endLine as number) > 0 ? (raw.endLine as number) : start
+    if (start === null || end === null) continue
+    out.push({
+      kind: 'lines',
+      path: raw.path,
+      side: raw.side === 'LEFT' ? 'LEFT' : 'RIGHT',
+      startLine: Math.min(start, end),
+      endLine: Math.max(start, end),
+      code: typeof raw.code === 'string' ? raw.code.slice(0, 20_000) : '',
+      ...(typeof raw.hunkHeader === 'string' && raw.hunkHeader ? { hunkHeader: raw.hunkHeader.slice(0, 300) } : {})
+    })
+  }
+  return out
+}
+
+/** The agent the frame picked, or null when absent or malformed (the chat then uses Claude). */
+export function validChoice(value: unknown): AgentChoice | null {
+  if (!value || typeof value !== 'object') return null
+  const v = value as Partial<AgentChoice>
+  if (!isAgentId(v.agent)) return null
+  return {
+    agent: v.agent,
+    model: isModelId(v.model) ? v.model : null,
+    effort: isEffort(v.effort) ? v.effort : null
+  }
+}
+
+function oneLine(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const flat = value.replace(/[\r\n]+/g, ' ').trim()
+  return flat ? flat.slice(0, max) : undefined
+}
+
+/** Splits cached diff files into answer-sized pages, cutting a single huge patch if needed. */
+export function diffPage(files: DiffFileWire[], cursor: number, budget = DIFF_PAGE_CHARS) {
+  const page: DiffFileWire[] = []
+  let used = 0
+  let i = Math.max(0, cursor)
+  for (; i < files.length; i++) {
+    const file = files[i]
+    const size = file.patch.length + file.path.length + file.oldPath.length + 200
+    if (page.length > 0 && used + size > budget) break
+    if (size > budget) {
+      const cut = file.patch.lastIndexOf('\n', budget - 400)
+      page.push({ ...file, patch: file.patch.slice(0, cut > 0 ? cut : budget - 400), truncated: true })
+      used = budget
+      i++
+      break
+    }
+    page.push(file)
+    used += size
+  }
+  return { files: page, nextCursor: i < files.length ? i : null, total: files.length }
+}
+
+export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose(): void } {
+  const resolve = deps.resolve ?? resolveBinary
+  const setting = async (key: string): Promise<string | null> => {
+    try {
+      const value = await orca.settings.get(key)
+      return typeof value === 'string' && value.trim() ? value.trim() : null
+    } catch {
+      return null
+    }
+  }
+  const gh = async () => resolve('gh', await setting('ghPath'))
+  const git = async () => resolve('git', null)
+  const resolveAgent = async (agent: AgentId) =>
+    resolve(AGENTS[agent].bin, agent === 'claude' ? await setting('claudePath') : null)
+
+  const github = new GitHub({ run: deps.run, gh })
+  const repos = new Repos({ orca, run: deps.run, git })
+  const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent })
+  const chat = new ChatManager({
+    orca,
+    spawn: deps.spawn,
+    resolve: resolveAgent,
+    model: () => setting('chatModel'),
+    catalog: async (agent) => catalogs.cached(agent) ?? (await catalogs.list(agent)).models,
+    flushMs: deps.flushMs
+  })
+
+  const prCache = new Map<string, { at: number; pr: PrDetail }>()
+  const diffCache = new Map<string, { at: number; files: DiffFileWire[] }>()
+
+  const loadPr = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) => {
+    const key = prKey(repoSlug(ref), number)
+    const hit = prCache.get(key)
+    if (hit && Date.now() - hit.at < maxAge) return hit.pr
+    const pr = await github.getPr(ref, number, signal)
+    prCache.set(key, { at: Date.now(), pr })
+    return pr
+  }
+
+  const loadDiff = async (ref: RepoRef, number: number, maxAge = DIFF_TTL_MS, signal?: AbortSignal, commit?: string) => {
+    const key = commit ? `${prKey(repoSlug(ref), number)}@${commit}` : prKey(repoSlug(ref), number)
+    const hit = diffCache.get(key)
+    if (hit && Date.now() - hit.at < maxAge) return hit.files
+    const text = commit ? await github.commitDiff(ref, commit, signal) : await github.diff(ref, number, signal)
+    const files: DiffFileWire[] = parseDiff(text).map((f) => ({
+      path: f.path,
+      oldPath: f.oldPath,
+      status: f.status,
+      binary: f.binary,
+      additions: f.additions,
+      deletions: f.deletions,
+      patch: f.patch
+    }))
+    diffCache.set(key, { at: Date.now(), files })
+    return files
+  }
+
+  const invalidate = (ref: RepoRef, number: number) => {
+    prCache.delete(prKey(repoSlug(ref), number))
+  }
+
+  const notify = (title: string, body?: string) => {
+    void orca.host.call('notifications.show', body ? { title, body } : { title }).catch(() => undefined)
+  }
+
+  const disposables = [
+    orca.panels.handle('repo.context', async () => {
+      try {
+        await gh()
+      } catch (error) {
+        const ctx = await repos.context(async () => null)
+        return { ...ctx, ghError: (error as Error).message }
+      }
+      return repos.context(() => github.viewer({ host: 'github.com', owner: '', repo: '' }))
+    }),
+
+    orca.panels.handle('repo.remember', async (input) => {
+      const ref = refOf(input)
+      await repos.remember(repoSlug(ref))
+      const ctx = await repos.context(async () => null)
+      return { options: ctx.options }
+    }),
+
+    orca.panels.handle('pr.list', async (input, { signal }) => {
+      const ref = refOf(input)
+      const state = input.state === 'closed' || input.state === 'all' ? input.state : 'open'
+      const prs = await github.listPrs(ref, state, { search: input.search, limit: input.limit, signal })
+      return { prs }
+    }),
+
+    orca.panels.handle('pr.get', async (input, { signal }) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      return loadPr(ref, number, 0, signal)
+    }),
+
+    orca.panels.handle('pr.diff', async (input, { signal }) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const commit = input.commit === undefined || input.commit === '' ? undefined : input.commit
+      if (commit !== undefined && (typeof commit !== 'string' || !SHA_RE.test(commit))) fail('invalid_params', 'Commit inválido.')
+      const cursor = typeof input.cursor === 'number' && input.cursor > 0 ? Math.floor(input.cursor) : 0
+      // The first page refetches when asked (or stale); later pages read the same snapshot.
+      // A commit's diff never changes, so it is kept for the worker's life.
+      const ttl = commit ? Number.POSITIVE_INFINITY : DIFF_TTL_MS
+      const maxAge = cursor === 0 && input.refresh ? 0 : cursor === 0 ? ttl : Number.POSITIVE_INFINITY
+      const files = await loadDiff(ref, number, maxAge, signal, commit)
+      return diffPage(files, cursor)
+    }),
+
+    orca.panels.handle('pr.file', async (input, { signal }) => {
+      const ref = refOf(input)
+      if (typeof input.ref !== 'string' || !SHA_RE.test(input.ref)) fail('invalid_params', 'Commit inválido.')
+      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', 'Archivo inválido.')
+      const text = await github.fileAt(ref, input.path, input.ref, signal)
+      return text.length > FILE_MAX_CHARS
+        ? { text: text.slice(0, FILE_MAX_CHARS), truncated: true }
+        : { text, truncated: false }
+    }),
+
+    orca.panels.handle('pr.merge', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      if (!MERGE_METHODS.includes(input.method)) fail('invalid_params', 'Método de merge inválido.')
+      const headOid = typeof input.headOid === 'string' && SHA_RE.test(input.headOid) ? input.headOid : undefined
+      const body = typeof input.body === 'string' ? input.body.slice(0, 65_000) : undefined
+      await github.merge(ref, number, {
+        method: input.method,
+        deleteBranch: Boolean(input.deleteBranch),
+        subject: oneLine(input.subject, 250),
+        body,
+        headOid
+      })
+      invalidate(ref, number)
+      diffCache.delete(prKey(repoSlug(ref), number))
+      notify('PR mergeado', `${repoSlug(ref)}#${number}`)
+      // GitHub may take a moment to report MERGED; the frame refreshes again if it still says OPEN.
+      const pr = await loadPr(ref, number, 0).catch(() => null)
+      return { ok: true as const, pr }
+    }),
+
+    orca.panels.handle('pr.comment', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const url = await github.comment(ref, number, textOf(input.body, 'El comentario'))
+      invalidate(ref, number)
+      return { ok: true as const, url }
+    }),
+
+    orca.panels.handle('pr.inlineComment', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const comment = validComment(input.comment)
+      if (typeof input.commitId !== 'string' || !/^[0-9a-f]{7,64}$/i.test(input.commitId)) {
+        fail('invalid_params', 'Falta el commit del PR; refrescá e intentá de nuevo.')
+      }
+      const url = await github.inlineComment(ref, number, input.commitId, comment)
+      invalidate(ref, number)
+      return { ok: true as const, url }
+    }),
+
+    orca.panels.handle('pr.review', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      if (!REVIEW_EVENTS.includes(input.event)) fail('invalid_params', 'Tipo de review inválido.')
+      const comments = (Array.isArray(input.comments) ? input.comments : []).map(validComment)
+      const body = typeof input.body === 'string' ? input.body : ''
+      if (input.event !== 'APPROVE' && !body.trim() && comments.length === 0) {
+        fail('invalid_params', 'Escribí un comentario o agregá comentarios inline antes de enviar.')
+      }
+      if (input.event === 'REQUEST_CHANGES' && !body.trim() && comments.length === 0) {
+        fail('invalid_params', 'Pedir cambios necesita un comentario.')
+      }
+      const commitId = typeof input.commitId === 'string' && /^[0-9a-f]{7,64}$/i.test(input.commitId) ? input.commitId : ''
+      const result = await github.submitReview(ref, number, { commitId, event: input.event, body, comments })
+      invalidate(ref, number)
+      const label = input.event === 'APPROVE' ? 'aprobada' : input.event === 'REQUEST_CHANGES' ? 'con cambios pedidos' : 'enviada'
+      notify(`Review ${label}`, `${repoSlug(ref)}#${number}`)
+      return { ok: true as const, url: result.url, state: result.state }
+    }),
+
+    orca.panels.handle('pr.reply', async (input) => {
+      const ref = refOf(input)
+      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', 'Thread inválido.')
+      const comment = await github.reply(ref, input.threadId, textOf(input.body, 'La respuesta'))
+      return { ok: true as const, comment }
+    }),
+
+    orca.panels.handle('pr.resolve', async (input) => {
+      const ref = refOf(input)
+      if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', 'Thread inválido.')
+      const isResolved = await github.setResolved(ref, input.threadId, Boolean(input.resolved))
+      return { ok: true as const, isResolved }
+    }),
+
+    orca.panels.handle('pr.openEditor', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const workspace = await repos.focused()
+      if (!workspace) return { opened: false, reason: 'No hay un workspace activo en Orca.' }
+      const path = await repos.pathOf(workspace.id)
+      if (!path) return { opened: false, reason: 'El workspace activo no es local.' }
+      const gitBin = await git().catch(() => null)
+      const pointer = await writePointer({
+        run: deps.run,
+        git: gitBin,
+        workspacePath: path,
+        ref,
+        number,
+        title: typeof input.title === 'string' ? input.title.slice(0, 300) : undefined,
+        url: typeof input.url === 'string' && /^https:\/\//.test(input.url) ? input.url : undefined
+      })
+      try {
+        await orca.host.call('editor.open', { workspaceId: workspace.id, path: pointer.relPath })
+      } catch (first) {
+        try {
+          await orca.host.call('editor.open', { workspaceId: workspace.id, path: pointer.absPath })
+        } catch {
+          return { opened: false, reason: `No se pudo abrir la pestaña: ${(first as Error).message}`, path: pointer.relPath }
+        }
+      }
+      return { opened: true, path: pointer.relPath, workspaceId: workspace.id }
+    }),
+
+    orca.panels.handle('pr.agentWorkspace', async (input) => {
+      const ref = refOf(input)
+      const list = await repos.workspacesFor(ref, typeof input.headRefName === 'string' ? input.headRefName : undefined)
+      return { workspace: list[0] ?? null }
+    }),
+
+    orca.panels.handle('pr.launchAgent', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const pr = await loadPr(ref, number)
+      const [target] = await repos.workspacesFor(ref, pr.headRefName)
+      if (!target) {
+        fail('not_permitted', `No hay un workspace local de ${repoSlug(ref)} en Orca. Agregá el repo como proyecto y creá un workspace en la rama ${pr.headRefName}.`)
+      }
+      // The agent picked in the chat bar; Orca starts it with its own model settings, since
+      // `agent.launch` takes no model or effort.
+      const choice = validChoice(input.agent)
+      const agent = choice ? AGENTS[choice.agent].orcaAgent : ((await setting('launchAgent')) ?? 'claude')
+      const slug = repoSlug(ref)
+      const lines = [
+        `You are working on GitHub pull request ${slug}#${number}: "${pr.title}" (${pr.url}).`,
+        `Head branch: ${pr.headRefName} → base: ${pr.baseRefName}.`,
+        target.onHeadBranch
+          ? 'This workspace is checked out on the PR head branch.'
+          : `This workspace is on branch ${target.branch ?? 'unknown'}, not the PR head branch: check out ${pr.headRefName} first (for example \`gh pr checkout ${number}\`) before changing code.`,
+        `Read the PR with \`gh pr view ${number} --repo ${slug} --comments\` and \`gh pr diff ${number} --repo ${slug}\`.`,
+        '',
+        typeof input.instructions === 'string' && input.instructions.trim()
+          ? input.instructions.trim().slice(0, 20_000)
+          : 'Address the review feedback on this PR. Summarize what you plan to change before editing.'
+      ]
+      const { terminalId } = await orca.host.call('agent.launch', {
+        workspaceId: target.workspaceId,
+        agent,
+        prompt: lines.join('\n')
+      })
+      const known = choice?.agent ?? (Object.values(AGENTS).find((a) => a.orcaAgent === agent)?.id ?? null)
+      return {
+        terminalId,
+        workspaceId: target.workspaceId,
+        workspaceName: target.name,
+        agent: known,
+        agentLabel: known ? AGENTS[known].label : agent
+      }
+    }),
+
+    orca.panels.handle('pr.focusTerminal', async (input) => {
+      if (typeof input.terminalId !== 'string' || !input.terminalId) fail('invalid_params', 'Terminal inválida.')
+      return orca.host.call('terminal.focus', { terminalId: input.terminalId })
+    }),
+
+    orca.panels.handle('chat.history', async (input) => {
+      const ref = refOf(input)
+      const key = chatKey(repoSlug(ref), numberOf(input))
+      return { ...(await chat.history(key)), runningRunId: chat.runningRunId(key) }
+    }),
+
+    orca.panels.handle('chat.send', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const slug = repoSlug(ref)
+      const text = textOf(input.text, 'El mensaje', 40_000)
+      const attachments = validAttachments(input.attachments)
+      if (input.selection && typeof input.selection === 'object') {
+        attachments.push(...validAttachments([{ ...input.selection, kind: 'lines', endLine: input.selection.endLine }]))
+      }
+      const [pr, files] = await Promise.all([
+        loadPr(ref, number).catch(() => null),
+        loadDiff(ref, number, 5 * 60_000).catch(() => null)
+      ])
+      // Whole files the user tagged with @: their text at the PR head, when small enough.
+      const fileTexts = new Map<string, string>()
+      const tagged = attachments.filter((a) => a.kind === 'file').slice(0, 4)
+      if (pr?.headRefOid && tagged.length > 0) {
+        await Promise.all(
+          tagged.map(async (a) => {
+            const diffFile = files?.find((f) => f.path === a.path)
+            if (diffFile?.status === 'deleted' || diffFile?.binary) return
+            try {
+              const content = await github.fileAt(ref, a.path, pr.headRefOid)
+              if (content.length <= 40_000) fileTexts.set(a.path, content)
+            } catch {
+              // Not on GitHub at that commit (or too big): the diff alone goes.
+            }
+          })
+        )
+      }
+      // Run in a local checkout of the repo (the PR branch first) so the agent can read code.
+      const [preferred] = await repos.workspacesFor(ref, pr?.headRefName).catch(() => [])
+      const cwd = preferred ? await repos.pathOf(preferred.workspaceId) : null
+      const key = chatKey(slug, number)
+      const choice = validChoice(input.agent)
+      if (input.agent && !choice) fail('invalid_params', 'Agente inválido.')
+      const { runId, message, by } = await chat.send(
+        key,
+        text,
+        attachments,
+        { slug, number, pr, files, fileTexts, cwd, fallbackCwd: tmpdir() },
+        choice
+      )
+      return { runId, key, message, by }
+    }),
+
+    orca.panels.handle('chat.agents', async (input) => ({ agents: await catalogs.agents(input?.refresh === true) })),
+
+    orca.panels.handle('chat.models', async (input) => {
+      if (!isAgentId(input?.agent)) fail('invalid_params', 'Agente inválido.')
+      const list = await catalogs.list(input.agent, input.refresh === true)
+      return {
+        agent: list.agent,
+        models: list.models.map(wireModel),
+        efforts: [...AGENTS[list.agent].efforts],
+        source: list.source,
+        ...(list.error ? { error: list.error } : {})
+      }
+    }),
+
+    orca.panels.handle('chat.cancel', async (input) => ({
+      ok: typeof input.runId === 'string' ? chat.cancel(input.runId) : false
+    })),
+
+    orca.panels.handle('chat.status', async (input) => (typeof input.runId === 'string' ? chat.status(input.runId) : null)),
+
+    orca.panels.handle('chat.clear', async (input) => {
+      const ref = refOf(input)
+      await chat.clear(chatKey(repoSlug(ref), numberOf(input)))
+      return { ok: true as const }
+    })
+  ]
+
+  return {
+    dispose() {
+      chat.dispose()
+      for (const d of disposables) d.dispose()
+    }
+  }
+}
+
+let active: { dispose(): void } | null = null
+
+export default function activate(orca: OrcaWorkerApi): void {
+  active = activateWith(orca, { run: runFile, spawn: spawnFile })
+}
+
+export function deactivate(): void {
+  active?.dispose()
+  active = null
+}
+
+export { CommandError }

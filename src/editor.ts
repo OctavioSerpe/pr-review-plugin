@@ -1,0 +1,55 @@
+// Custom editor entry for `*.pr-review.json` pointer files: the file only names the PR
+// (`{ "kind": "orca-pr-review", "repo": "owner/repo", "number": 12 }`); the view loads the rest
+// from the worker. The editor never writes the file.
+import { parsePointer } from './shared/keys.ts'
+import { watchTheme, wireLinks } from './ui/bridge.ts'
+import { h, icon } from './ui/dom.ts'
+import { PrView } from './ui/prView.ts'
+import { injectStyles } from './ui/styles.ts'
+
+injectStyles()
+watchTheme()
+const root = h('div', { id: 'root' })
+document.body.appendChild(root)
+wireLinks(document.body)
+
+let view: PrView | null = null
+let shown = ''
+
+function show(text: string): void {
+  const pointer = parsePointer(text)
+  if (!pointer) {
+    view?.dispose()
+    view = null
+    shown = ''
+    root.replaceChildren(
+      h(
+        'div',
+        { class: 'empty' },
+        icon('x', 22),
+        h('div', null, 'Este archivo no es un puntero de PR válido.'),
+        h(
+          'div',
+          { class: 'small mono', style: 'margin-top:6px' },
+          '{ "kind": "orca-pr-review", "version": 1, "repo": "owner/repo", "number": 12 }'
+        )
+      )
+    )
+    return
+  }
+  const id = `${pointer.repo}#${pointer.number}`
+  if (id === shown) return
+  shown = id
+  view?.dispose()
+  view = new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor' })
+  void view.mount(root)
+}
+
+const documentApi = orca.document
+if (!documentApi) {
+  root.replaceChildren(h('div', { class: 'error-box' }, 'Este archivo solo se abre como editor de Orca.'))
+} else {
+  const session = await documentApi.session()
+  show(session.value)
+  session.onReplace((value) => show(value))
+}

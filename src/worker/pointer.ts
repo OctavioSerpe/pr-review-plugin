@@ -1,0 +1,75 @@
+// The small `.pr-review.json` file the custom editor opens: it names the PR, nothing else. It
+// lives in `.orca-pr-review/` of the workspace, which is added to `.git/info/exclude`.
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { POINTER_DIR, pointerFileName, repoSlug, type PointerFile, type RepoRef } from '../shared/keys.ts'
+import type { Runner } from './exec.ts'
+
+export const EXCLUDE_LINE = `${POINTER_DIR}/`
+
+async function readText(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/** Adds `.orca-pr-review/` to the repo's `info/exclude` (the common dir for worktrees). Answers
+ *  false when the folder is not a Git checkout. */
+export async function ensureExcluded(run: Runner, git: string, cwd: string): Promise<boolean> {
+  let target: string
+  try {
+    const { stdout } = await run(git, ['rev-parse', '--git-path', 'info/exclude'], { cwd, timeoutMs: 10_000 })
+    target = stdout.trim()
+  } catch {
+    return false
+  }
+  if (!target) return false
+  if (!path.isAbsolute(target)) target = path.resolve(cwd, target)
+  const current = (await readText(target)) ?? ''
+  const present = current
+    .split('\n')
+    .map((l) => l.trim())
+    .some((l) => l === EXCLUDE_LINE || l === `/${EXCLUDE_LINE}` || l === POINTER_DIR || l === `/${POINTER_DIR}`)
+  if (present) return true
+  await mkdir(path.dirname(target), { recursive: true })
+  const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : ''
+  await appendFile(target, `${prefix}# Orca PR Review pointer files\n${EXCLUDE_LINE}\n`, 'utf8')
+  return true
+}
+
+export function pointerContent(ref: RepoRef, number: number, extra: { title?: string; url?: string }): string {
+  const pointer: PointerFile = {
+    kind: 'orca-pr-review',
+    version: 1,
+    repo: repoSlug(ref),
+    number,
+    ...(extra.title ? { title: extra.title } : {}),
+    ...(extra.url ? { url: extra.url } : {})
+  }
+  return `${JSON.stringify(pointer, null, 2)}\n`
+}
+
+/** Writes (or keeps, when unchanged) the pointer file; answers its absolute and relative path. */
+export async function writePointer(options: {
+  run: Runner
+  git: string | null
+  workspacePath: string
+  ref: RepoRef
+  number: number
+  title?: string
+  url?: string
+}): Promise<{ absPath: string; relPath: string }> {
+  const dir = path.join(options.workspacePath, POINTER_DIR)
+  const name = pointerFileName(options.ref, options.number)
+  const absPath = path.join(dir, name)
+  const content = pointerContent(options.ref, options.number, options)
+  await mkdir(dir, { recursive: true })
+  const existing = await readText(absPath)
+  // An unchanged file is left alone so an open editor tab is not told it changed.
+  const same = existing !== null && existing.replace(/"title":.*\n/, '') === content.replace(/"title":.*\n/, '')
+  if (!same) await writeFile(absPath, content, 'utf8')
+  if (options.git) await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
+  return { absPath, relPath: `${POINTER_DIR}/${name}` }
+}

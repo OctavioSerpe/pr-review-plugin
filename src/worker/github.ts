@@ -1,0 +1,515 @@
+// GitHub through the authenticated `gh` CLI: list, detail, diff, threads and review actions.
+// Request bodies go to `gh api --input -` on stdin, so no text is ever parsed as a flag.
+import type {
+  DiffSide,
+  InlineCommentInput,
+  IssueComment,
+  ListState,
+  MergeMethod,
+  PrCommit,
+  PrDetail,
+  PrState,
+  PrSummary,
+  ReviewEvent,
+  Reviewer,
+  ReviewerState,
+  ReviewItem,
+  ReviewThread,
+  ThreadComment
+} from '../protocol.ts'
+import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
+import { summarizeChecks } from './checks.ts'
+import { CommandError, type RunOptions, type Runner } from './exec.ts'
+
+export const LIST_FIELDS = [
+  'number',
+  'title',
+  'author',
+  'headRefName',
+  'baseRefName',
+  'isDraft',
+  'state',
+  'reviewDecision',
+  'statusCheckRollup',
+  'additions',
+  'deletions',
+  'updatedAt',
+  'url'
+].join(',')
+
+export const VIEW_FIELDS = [
+  'number',
+  'title',
+  'body',
+  'author',
+  'state',
+  'isDraft',
+  'headRefName',
+  'baseRefName',
+  'headRefOid',
+  'additions',
+  'deletions',
+  'changedFiles',
+  'createdAt',
+  'updatedAt',
+  'mergedAt',
+  'closedAt',
+  'url',
+  'reviewDecision',
+  'statusCheckRollup',
+  'comments',
+  'reviews',
+  'files',
+  'labels',
+  'mergeable',
+  'mergeStateStatus',
+  'commits',
+  'reviewRequests',
+  'latestReviews'
+].join(',')
+
+export const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line originalLine startLine diffSide
+          comments(first: 100) {
+            nodes { id databaseId author { login } body createdAt url }
+          }
+        }
+      }
+    }
+  }
+}`
+
+export const REPLY_MUTATION = `mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+    comment { id databaseId author { login } body createdAt url }
+  }
+}`
+
+export const RESOLVE_MUTATION = `mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } }
+}`
+
+export const UNRESOLVE_MUTATION = `mutation($threadId: ID!) {
+  unresolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } }
+}`
+
+type Author = { login?: string; is_bot?: boolean } | null | undefined
+
+function login(author: Author): string {
+  return author?.login ?? 'ghost'
+}
+
+function prState(value: unknown): PrState {
+  const s = String(value ?? '').toUpperCase()
+  return s === 'MERGED' ? 'MERGED' : s === 'CLOSED' ? 'CLOSED' : 'OPEN'
+}
+
+function num(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+type RawPr = Record<string, unknown>
+
+export function toSummary(raw: RawPr, withCheckItems = false): PrSummary {
+  const author = raw.author as Author
+  return {
+    number: num(raw.number),
+    title: str(raw.title),
+    author: login(author),
+    authorIsBot: Boolean(author?.is_bot) || /\[bot\]$/.test(login(author)),
+    headRefName: str(raw.headRefName),
+    baseRefName: str(raw.baseRefName),
+    isDraft: Boolean(raw.isDraft),
+    state: prState(raw.state),
+    reviewDecision: str(raw.reviewDecision),
+    checks: summarizeChecks(raw.statusCheckRollup, withCheckItems),
+    additions: num(raw.additions),
+    deletions: num(raw.deletions),
+    updatedAt: str(raw.updatedAt),
+    url: str(raw.url)
+  }
+}
+
+function toThreadComment(raw: Record<string, unknown>): ThreadComment {
+  return {
+    id: str(raw.id),
+    databaseId: typeof raw.databaseId === 'number' ? raw.databaseId : null,
+    author: login(raw.author as Author),
+    body: str(raw.body),
+    createdAt: str(raw.createdAt),
+    ...(str(raw.url) ? { url: str(raw.url) } : {})
+  }
+}
+
+export function toThread(raw: Record<string, unknown>): ReviewThread {
+  const comments = ((raw.comments as { nodes?: unknown[] } | undefined)?.nodes ?? []) as Record<
+    string,
+    unknown
+  >[]
+  const side = str(raw.diffSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT'
+  return {
+    id: str(raw.id),
+    isResolved: Boolean(raw.isResolved),
+    isOutdated: Boolean(raw.isOutdated),
+    path: str(raw.path),
+    line: typeof raw.line === 'number' ? raw.line : null,
+    originalLine: typeof raw.originalLine === 'number' ? raw.originalLine : null,
+    startLine: typeof raw.startLine === 'number' ? raw.startLine : null,
+    diffSide: side as DiffSide,
+    comments: comments.map(toThreadComment)
+  }
+}
+
+/** The REST shape of one inline comment. A range on one side is put in order; a range across
+ *  sides (a deleted line down to an added one) keeps the order it was selected in. */
+export function restComment(c: InlineCommentInput): Record<string, unknown> {
+  const out: Record<string, unknown> = { path: c.path, line: c.line, side: c.side, body: c.body }
+  const startSide = c.startSide ?? c.side
+  if (c.startLine === undefined) return out
+  if (startSide === c.side) {
+    if (c.startLine === c.line) return out
+    out.start_line = Math.min(c.startLine, c.line)
+    out.line = Math.max(c.startLine, c.line)
+  } else {
+    out.start_line = c.startLine
+  }
+  out.start_side = startSide
+  return out
+}
+
+const REVIEW_STATES: ReviewerState[] = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']
+
+/** Requested reviewers (pending) merged with everyone's latest review. */
+export function toReviewers(requests: unknown, latest: unknown, author: string): Reviewer[] {
+  const out = new Map<string, Reviewer>()
+  for (const r of (Array.isArray(latest) ? latest : []) as Record<string, unknown>[]) {
+    const who = login(r.author as Author)
+    const state = str(r.state).toUpperCase() as ReviewerState
+    if (who === 'ghost' || who.toLowerCase() === author.toLowerCase()) continue
+    out.set(who.toLowerCase(), { login: who, kind: 'user', state: REVIEW_STATES.includes(state) ? state : 'COMMENTED' })
+  }
+  for (const r of (Array.isArray(requests) ? requests : []) as Record<string, unknown>[]) {
+    const isTeam = str(r.__typename) === 'Team' || (!r.login && Boolean(r.slug || r.name))
+    const name = isTeam ? str(r.slug) || str(r.name) : str(r.login)
+    if (!name) continue
+    // A re-requested review is pending again, whatever the reviewer said before.
+    out.set(name.toLowerCase(), { login: name, kind: isTeam ? 'team' : 'user', state: 'PENDING' })
+  }
+  const order: Record<ReviewerState, number> = { CHANGES_REQUESTED: 0, APPROVED: 1, PENDING: 2, COMMENTED: 3, DISMISSED: 4 }
+  return [...out.values()].sort((a, b) => order[a.state] - order[b.state] || a.login.localeCompare(b.login))
+}
+
+export function toCommits(raw: unknown): PrCommit[] {
+  return ((Array.isArray(raw) ? raw : []) as Record<string, unknown>[]).map((c) => {
+    const authors = (Array.isArray(c.authors) ? c.authors : []) as Record<string, unknown>[]
+    const first = authors[0] ?? {}
+    return {
+      oid: str(c.oid),
+      headline: str(c.messageHeadline),
+      body: str(c.messageBody),
+      // Never the email: only the login or the name.
+      author: str(first.login) || str(first.name) || 'unknown',
+      date: str(c.committedDate) || str(c.authoredDate)
+    }
+  })
+}
+
+/** Repo-relative path segments for a contents URL; refuses absolute or `..` paths. */
+export function contentsPath(path: string): string | null {
+  if (!path || path.startsWith('/') || path.length > 1000) return null
+  const parts = path.split('/')
+  if (parts.some((p) => !p || p === '.' || p === '..')) return null
+  return parts.map((p) => encodeURIComponent(p)).join('/')
+}
+
+export const MERGE_FLAGS: Record<MergeMethod, string> = { squash: '--squash', merge: '--merge', rebase: '--rebase' }
+
+export interface GitHubDeps {
+  run: Runner
+  gh: () => Promise<string>
+}
+
+export class GitHub {
+  private viewers = new Map<string, string | null>()
+
+  private readonly deps: GitHubDeps
+
+  constructor(deps: GitHubDeps) {
+    this.deps = deps
+  }
+
+  private async gh(args: string[], options?: RunOptions): Promise<string> {
+    const bin = await this.deps.gh()
+    const { stdout } = await this.deps.run(bin, args, options)
+    return stdout
+  }
+
+  private async ghJson<T>(args: string[], options?: RunOptions): Promise<T> {
+    const out = await this.gh(args, options)
+    try {
+      return JSON.parse(out) as T
+    } catch {
+      throw new CommandError(`gh returned something that is not JSON: ${out.slice(0, 200)}`)
+    }
+  }
+
+  private apiArgs(ref: RepoRef): string[] {
+    return ref.host === DEFAULT_HOST ? ['api'] : ['api', '--hostname', ref.host]
+  }
+
+  private async graphql<T>(ref: RepoRef, query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const result = await this.ghJson<{ data?: T; errors?: { message?: string }[] }>(
+      [...this.apiArgs(ref), 'graphql', '--input', '-'],
+      { input: JSON.stringify({ query, variables }), signal }
+    )
+    if (result.errors?.length) {
+      throw new CommandError(`GitHub: ${result.errors.map((e) => e.message).join('; ')}`)
+    }
+    if (!result.data) throw new CommandError('GitHub returned no data')
+    return result.data
+  }
+
+  /** The login `gh` uses for this host, or null when `gh api user` fails. */
+  async viewer(ref: RepoRef): Promise<string | null> {
+    if (this.viewers.has(ref.host)) return this.viewers.get(ref.host) ?? null
+    try {
+      const out = await this.gh([...this.apiArgs(ref), 'user', '--jq', '.login'], { timeoutMs: 15_000 })
+      const value = out.trim() || null
+      this.viewers.set(ref.host, value)
+      return value
+    } catch {
+      return null
+    }
+  }
+
+  async listPrs(
+    ref: RepoRef,
+    state: ListState,
+    options: { search?: string; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<PrSummary[]> {
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 60)))
+    const args = [
+      'pr',
+      'list',
+      '--repo',
+      repoSlug(ref),
+      '--state',
+      state,
+      '--limit',
+      String(limit),
+      '--json',
+      LIST_FIELDS
+    ]
+    const search = (options.search ?? '').trim()
+    if (search) args.push('--search', search)
+    const raw = await this.ghJson<RawPr[]>(args, { signal: options.signal })
+    return raw.map((pr) => toSummary(pr))
+  }
+
+  async threads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<ReviewThread[]> {
+    const threads: ReviewThread[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < 10; page++) {
+      type Page = {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }
+              nodes?: Record<string, unknown>[]
+            }
+          }
+        }
+      }
+      const data: Page = await this.graphql<Page>(
+        ref,
+        THREADS_QUERY,
+        { owner: ref.owner, repo: ref.repo, number, cursor },
+        signal
+      )
+      const conn = data.repository?.pullRequest?.reviewThreads
+      for (const node of conn?.nodes ?? []) threads.push(toThread(node))
+      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break
+      cursor = conn.pageInfo.endCursor
+    }
+    return threads
+  }
+
+  async getPr(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrDetail> {
+    const [raw, threads, viewer] = await Promise.all([
+      this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', VIEW_FIELDS], {
+        signal
+      }),
+      this.threads(ref, number, signal),
+      this.viewer(ref)
+    ])
+    const comments = ((raw.comments as Record<string, unknown>[] | undefined) ?? []).map(
+      (c): IssueComment => ({
+        id: str(c.id),
+        author: login(c.author as Author),
+        body: str(c.body),
+        createdAt: str(c.createdAt),
+        ...(str(c.url) ? { url: str(c.url) } : {})
+      })
+    )
+    const reviews = ((raw.reviews as Record<string, unknown>[] | undefined) ?? []).map(
+      (r): ReviewItem => ({
+        id: str(r.id),
+        author: login(r.author as Author),
+        state: str(r.state),
+        body: str(r.body),
+        submittedAt: str(r.submittedAt)
+      })
+    )
+    const files = ((raw.files as Record<string, unknown>[] | undefined) ?? []).map((f) => ({
+      path: str(f.path),
+      additions: num(f.additions),
+      deletions: num(f.deletions),
+      changeType: str(f.changeType)
+    }))
+    const labels = ((raw.labels as Record<string, unknown>[] | undefined) ?? [])
+      .map((l) => str(l.name))
+      .filter(Boolean)
+    return {
+      ...toSummary(raw, true),
+      body: str(raw.body),
+      createdAt: str(raw.createdAt),
+      mergedAt: str(raw.mergedAt) || null,
+      closedAt: str(raw.closedAt) || null,
+      headRefOid: str(raw.headRefOid),
+      changedFiles: num(raw.changedFiles),
+      labels,
+      mergeable: str(raw.mergeable),
+      mergeStateStatus: str(raw.mergeStateStatus),
+      commits: toCommits(raw.commits),
+      reviewers: toReviewers(raw.reviewRequests, raw.latestReviews, login(raw.author as Author)),
+      comments,
+      reviews,
+      threads,
+      files,
+      viewer
+    }
+  }
+
+  async diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string> {
+    return this.gh(['pr', 'diff', String(number), '--repo', repoSlug(ref)], {
+      signal,
+      timeoutMs: 120_000
+    })
+  }
+
+  /** One commit's own diff (against its first parent). */
+  async commitDiff(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string> {
+    return this.gh(
+      [...this.apiArgs(ref), '-H', 'Accept: application/vnd.github.diff', `repos/${ref.owner}/${ref.repo}/commits/${sha}`],
+      { signal, timeoutMs: 120_000 }
+    )
+  }
+
+  /** A file's raw text at a commit. */
+  async fileAt(ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<string> {
+    const segments = contentsPath(path)
+    if (!segments) throw new CommandError(`Ruta inválida: ${path}`)
+    return this.gh(
+      [...this.apiArgs(ref), '-H', 'Accept: application/vnd.github.raw', `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`],
+      { signal, timeoutMs: 60_000 }
+    )
+  }
+
+  /** `gh pr merge` with the chosen method. Text goes as one `--flag=value` token or on stdin. */
+  async merge(
+    ref: RepoRef,
+    number: number,
+    options: { method: MergeMethod; deleteBranch?: boolean; subject?: string; body?: string; headOid?: string }
+  ): Promise<void> {
+    const args = ['pr', 'merge', String(number), '--repo', repoSlug(ref), MERGE_FLAGS[options.method]]
+    if (options.deleteBranch) args.push('--delete-branch')
+    if (options.headOid) args.push(`--match-head-commit=${options.headOid}`)
+    const withMessage = options.method !== 'rebase'
+    if (withMessage && options.subject) args.push(`--subject=${options.subject}`)
+    const body = withMessage && options.body !== undefined && options.body.trim() ? options.body : undefined
+    if (body !== undefined) args.push('--body-file', '-')
+    await this.gh(args, { timeoutMs: 120_000, ...(body !== undefined ? { input: body } : {}) })
+  }
+
+  /** A comment in the PR conversation; answers the comment URL `gh` prints. */
+  async comment(ref: RepoRef, number: number, body: string): Promise<string | null> {
+    const out = await this.gh(
+      ['pr', 'comment', String(number), '--repo', repoSlug(ref), '--body-file', '-'],
+      { input: body }
+    )
+    const url = out.trim().split('\n').pop() ?? ''
+    return /^https?:\/\//.test(url) ? url : null
+  }
+
+  async inlineComment(
+    ref: RepoRef,
+    number: number,
+    commitId: string,
+    comment: InlineCommentInput
+  ): Promise<string | null> {
+    const body = { ...restComment(comment), commit_id: commitId }
+    const out = await this.ghJson<{ html_url?: string }>(
+      [
+        ...this.apiArgs(ref),
+        '--method',
+        'POST',
+        `repos/${ref.owner}/${ref.repo}/pulls/${number}/comments`,
+        '--input',
+        '-'
+      ],
+      { input: JSON.stringify(body) }
+    )
+    return out.html_url ?? null
+  }
+
+  async submitReview(
+    ref: RepoRef,
+    number: number,
+    review: { commitId: string; event: ReviewEvent; body: string; comments: InlineCommentInput[] }
+  ): Promise<{ url: string | null; state: string }> {
+    const payload: Record<string, unknown> = {
+      event: review.event,
+      body: review.body,
+      comments: review.comments.map(restComment)
+    }
+    if (review.commitId) payload.commit_id = review.commitId
+    const out = await this.ghJson<{ html_url?: string; state?: string }>(
+      [
+        ...this.apiArgs(ref),
+        '--method',
+        'POST',
+        `repos/${ref.owner}/${ref.repo}/pulls/${number}/reviews`,
+        '--input',
+        '-'
+      ],
+      { input: JSON.stringify(payload) }
+    )
+    return { url: out.html_url ?? null, state: out.state ?? review.event }
+  }
+
+  async reply(ref: RepoRef, threadId: string, body: string): Promise<ThreadComment | null> {
+    type Out = { addPullRequestReviewThreadReply?: { comment?: Record<string, unknown> | null } }
+    const data = await this.graphql<Out>(ref, REPLY_MUTATION, { threadId, body })
+    const comment = data.addPullRequestReviewThreadReply?.comment
+    return comment ? toThreadComment(comment) : null
+  }
+
+  async setResolved(ref: RepoRef, threadId: string, resolved: boolean): Promise<boolean> {
+    type Thread = { thread?: { isResolved?: boolean } }
+    type Out = { resolveReviewThread?: Thread; unresolveReviewThread?: Thread }
+    const data = await this.graphql<Out>(ref, resolved ? RESOLVE_MUTATION : UNRESOLVE_MUTATION, {
+      threadId
+    })
+    const thread = (resolved ? data.resolveReviewThread : data.unresolveReviewThread)?.thread
+    return thread?.isResolved ?? resolved
+  }
+}

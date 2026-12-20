@@ -1,0 +1,261 @@
+// Agent catalogs, model/effort choice, per-agent argv and the stream parsers, against output
+// captured from the real CLIs (trimmed).
+import { assert, test } from 'orca/testing'
+import {
+  AGY_READONLY_SETTINGS,
+  Catalogs,
+  agentStampLabel,
+  groupVariants,
+  isModelId,
+  modelArgs,
+  parseAgyModels,
+  parseCodexModels,
+  parseDevinModels,
+  planTurn,
+  prettyModel
+} from './agents.ts'
+import type { AgentId } from '../protocol.ts'
+import { agyActivity, createAgyParser, createCodexParser, createTextParser, unwrapShell, type StreamEvent } from './streams.ts'
+
+const CODEX_MODELS = JSON.stringify({
+  models: [
+    {
+      slug: 'gpt-6.2-sol',
+      display_name: 'GPT-6.2-Sol',
+      visibility: 'list',
+      priority: 2,
+      default_reasoning_level: 'medium',
+      supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }, { effort: 'ultra' }, { effort: 'persistent' }]
+    },
+    { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', priority: 1, supported_reasoning_levels: [{ effort: 'xhigh' }, { effort: 'low' }] },
+    { slug: 'codex-internal', display_name: 'hidden', visibility: 'hide', priority: 0, supported_reasoning_levels: [] },
+    { slug: '--bad flag', display_name: 'bad', visibility: 'list', priority: 3 }
+  ]
+})
+
+const AGY_MODELS = [
+  'Fetching available models...',
+  'gemini-4-neon-low\tGemini 4 Neon (Low)',
+  'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+  'gemini-4-neon-high\tGemini 4 Neon (High)',
+  'gemini-pro-orchestrator\tGemini Pro Orchestrator',
+  'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  ''
+].join('\n')
+
+const DEVIN_MODELS = JSON.stringify({
+  families: [
+    {
+      family_label: 'Claude Opus 5.5',
+      family_uid: 'fam-1',
+      slug: 'opus',
+      variants: [
+        { model_uid: 'claude-opus-5-5-low', label: 'Opus 5.5 (Low)', cost_tier: '$$' },
+        { model_uid: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', cost_tier: '$$$' },
+        { model_uid: 'claude-opus-5-5-high-fast', label: 'Opus 5.5 (High, fast)' }
+      ]
+    },
+    { family_label: 'SWE 2', slug: 'swe-2', variants: [{ model_uid: 'swe-2', label: 'SWE 2' }] }
+  ]
+})
+
+test('codex models come from its catalog: listed only, by priority, usable efforts only', () => {
+  const models = parseCodexModels(CODEX_MODELS)
+  assert.deepEqual(
+    models.map((m) => [m.id, m.label, m.efforts, m.defaultEffort]),
+    [
+      ['gpt-6.3-astra', 'GPT-6.3-Astra', ['low', 'xhigh'], null],
+      ['gpt-6.2-sol', 'GPT-6.2-Sol', ['low', 'medium', 'high'], 'medium']
+    ]
+  )
+  assert.deepEqual(parseCodexModels('{}'), [])
+})
+
+test('agy and devin variants fold into one model per base with its effort levels', () => {
+  const agy = parseAgyModels(AGY_MODELS)
+  assert.deepEqual(
+    agy.map((m) => [m.id, m.label, m.efforts]),
+    [
+      ['gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high']],
+      ['gemini-pro-orchestrator', 'Gemini Pro Orchestrator', []],
+      ['claude-opus-5-5', 'Claude Opus 5.5', ['high']]
+    ]
+  )
+  assert.equal(agy[0].variants?.high, 'gemini-4-neon-high')
+
+  const devin = parseDevinModels(DEVIN_MODELS)
+  assert.deepEqual(
+    devin.map((m) => [m.id, m.label, m.efforts, m.hint]),
+    [
+      ['opus', 'Claude Opus 5.5', ['low', 'high'], '$$'],
+      ['swe-2', 'SWE 2', [], undefined]
+    ]
+  )
+  assert.equal(devin[0].variants?.high, 'claude-opus-5-5-high', 'speed tiers are skipped')
+  assert.equal(groupVariants([{ id: 'x-fast', label: 'X' }]).length, 0)
+  assert.ok(isModelId('gpt-6.2-sol') && isModelId('anthropic/claude:1') && !isModelId('-rf') && !isModelId('a b'))
+})
+
+test('model and effort args follow each agent: flags, variant ids or dropped', () => {
+  const agy = parseAgyModels(AGY_MODELS)
+  const devin = parseDevinModels(DEVIN_MODELS)
+  const codex = parseCodexModels(CODEX_MODELS)
+  assert.deepEqual(modelArgs('claude', 'opus', 'xhigh', null), { model: 'opus', effort: 'xhigh', applied: 'xhigh' })
+  assert.deepEqual(modelArgs('claude', null, 'bogus', null), { model: null, effort: null, applied: null })
+  assert.deepEqual(modelArgs('codex', 'gpt-6.2-sol', 'xhigh', codex), { model: 'gpt-6.2-sol', effort: null, applied: null }, 'not offered by that model')
+  assert.deepEqual(modelArgs('codex', 'gpt-6.2-sol', 'high', codex), { model: 'gpt-6.2-sol', effort: 'high', applied: 'high' })
+  assert.deepEqual(modelArgs('agy', 'gemini-4-neon', 'high', agy), { model: 'gemini-4-neon-high', effort: null, applied: 'high' })
+  assert.deepEqual(modelArgs('agy', 'gemini-pro-orchestrator', 'high', agy), { model: 'gemini-pro-orchestrator', effort: null, applied: null })
+  assert.deepEqual(modelArgs('agy', null, 'low', agy), { model: null, effort: 'low', applied: 'low' })
+  assert.deepEqual(modelArgs('devin', 'opus', 'high', devin), { model: 'claude-opus-5-5-high', effort: null, applied: 'high' })
+  assert.deepEqual(modelArgs('devin', null, 'high', devin), { model: null, effort: null, applied: null })
+
+  assert.equal(agentStampLabel('claude', 'Opus', 'high'), 'Claude · Opus (high)')
+  assert.equal(agentStampLabel('devin', null, null), 'Devin · Default')
+  assert.equal(prettyModel('claude-opus-5-5'), 'Opus 5.5')
+  assert.equal(prettyModel('claude-haiku-5'), 'Haiku 5')
+  assert.equal(prettyModel('gpt-6.2-sol'), 'gpt-6.2-sol')
+})
+
+test('each agent gets its exact headless argv and stdin', () => {
+  const base = { prompt: 'Q', system: 'SYS', model: null, effort: null, resume: null }
+  const claude = planTurn('claude', { ...base, model: 'opus', effort: 'high', resume: 's1' })
+  assert.deepEqual(claude.args, [
+    '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--append-system-prompt', 'SYS', '--disallowedTools', 'Edit,Write,NotebookEdit',
+    '--model', 'opus', '--effort', 'high', '--resume', 's1'
+  ])
+  assert.equal(claude.input, 'Q')
+
+  const codex = planTurn('codex', { ...base, model: 'gpt-6.2-sol', effort: 'low' })
+  assert.deepEqual(codex.args, ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-'])
+  assert.equal(codex.input, 'SYS\n\nQ', 'the first turn carries the instructions')
+  const codexResume = planTurn('codex', { ...base, resume: 'thread-1' })
+  assert.deepEqual(codexResume.args, ['exec', 'resume', 'thread-1', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-'])
+  assert.equal(codexResume.input, 'Q')
+
+  const agy = planTurn('agy', { ...base, model: 'gemini-4-neon-high', resume: 'conv-1' })
+  assert.deepEqual(agy.args, [
+    '--output-format', 'stream-json', '--input-format', 'stream-json', '--model', 'gemini-4-neon-high',
+    '--conversation', 'conv-1', '--settings', AGY_READONLY_SETTINGS, '-p', ''
+  ])
+  assert.deepEqual(JSON.parse(agy.input), { event: 'user', message: { role: 'user', content: 'Q' } })
+  assert.ok(agy.input.endsWith('\n'))
+
+  const devin = planTurn('devin', { ...base, model: 'swe-2', effort: 'high', resume: 'ignored' })
+  assert.deepEqual(devin.args, ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal', '--model', 'swe-2'])
+  assert.equal(devin.input, 'SYS\n\nQ', 'every devin turn carries the instructions')
+})
+
+function feed(parser: { push(c: string): StreamEvent[]; end(): StreamEvent[] }, lines: string[]): StreamEvent[] {
+  const joined = lines.join('\n')
+  // Split mid-line to check buffering.
+  const mid = Math.floor(joined.length / 2)
+  return [...parser.push(joined.slice(0, mid)), ...parser.push(joined.slice(mid)), ...parser.end()]
+}
+
+test('codex events become session, activity, text and result', () => {
+  const events = feed(createCodexParser(), [
+    '{"type":"thread.started","thread_id":"th-1"}',
+    '{"type":"turn.started"}',
+    '{"type":"item.started","item":{"id":"i0","type":"reasoning","text":""}}',
+    '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Miro el repo."}}',
+    '{"type":"item.started","item":{"id":"i2","type":"command_execution","command":"/bin/zsh -lc \'ls -1 | wc -l\'"}}',
+    '{"type":"item.completed","item":{"id":"i3","type":"error","message":"warning only"}}',
+    '{"type":"item.completed","item":{"id":"i4","type":"agent_message","text":"Hay 3 archivos."}}',
+    '{"type":"turn.completed","usage":{}}'
+  ])
+  assert.deepEqual(events, [
+    { kind: 'session', sessionId: 'th-1' },
+    { kind: 'activity', label: 'Pensando…' },
+    { kind: 'delta', text: 'Miro el repo.' },
+    { kind: 'activity', label: 'Ejecutando ls -1 | wc -l' },
+    { kind: 'delta', text: '\n\nHay 3 archivos.' },
+    { kind: 'result', text: '', isError: false, sessionId: 'th-1' }
+  ])
+  const failed = feed(createCodexParser(), ['{"type":"error","message":"model not found"}', '{"type":"turn.failed","error":{}}'])
+  assert.deepEqual(failed, [{ kind: 'result', text: 'model not found', isError: true, sessionId: null }])
+  assert.equal(unwrapShell('bash -c "git status"'), 'git status')
+})
+
+test('antigravity steps become session, model, activity, text and result', () => {
+  const events = feed(createAgyParser(), [
+    '{"event":"init","conversation_id":"c-1","init":{"model":"gemini-4-neon"}}',
+    '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}',
+    '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Leo "}}',
+    '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"el archivo."}}',
+    '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":"{\'name\': \'read_file\', \'parameters\': {\'Path\': \'/x/src/a.ts\'}}"}}',
+    '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Listo."}}',
+    '{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"\\n"}}',
+    '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Leo el archivo. Listo."}}'
+  ])
+  assert.deepEqual(events.slice(0, 5), [
+    { kind: 'session', sessionId: 'c-1' },
+    { kind: 'model', model: 'gemini-4-neon' },
+    { kind: 'delta', text: 'Leo ' },
+    { kind: 'delta', text: 'el archivo.' },
+    { kind: 'activity', label: 'Leyendo a.ts' }
+  ])
+  assert.deepEqual(events[5], { kind: 'delta', text: '\n\nListo.' })
+  assert.deepEqual(events[events.length - 1], { kind: 'result', text: 'Leo el archivo. Listo.', isError: false, sessionId: 'c-1' })
+  const failed = feed(createAgyParser(), ['{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}'])
+  assert.deepEqual(failed, [{ kind: 'result', text: 'quota exceeded', isError: true, sessionId: null }])
+  assert.equal(agyActivity('run_command', "{'CommandLine': 'npm test'}"), 'Ejecutando npm test')
+  assert.equal(agyActivity('', ''), 'Usando una herramienta')
+})
+
+test('plain text output streams as is, without terminal escapes', () => {
+  const parser = createTextParser()
+  assert.deepEqual(parser.push('\u001b[1mHola\u001b[0m '), [{ kind: 'delta', text: 'Hola ' }])
+  assert.deepEqual(parser.push('mundo\n'), [{ kind: 'delta', text: 'mundo\n' }])
+  assert.deepEqual(parser.push('\u001b[2K'), [])
+  assert.deepEqual(parser.end(), [])
+})
+
+test('catalogs detect installed agents and cache model lists (never a failed one)', async () => {
+  const runs: string[] = []
+  let agyFails = true
+  const catalogs = new Catalogs({
+    resolve: async (agent: AgentId) => {
+      if (agent === 'devin') throw new Error('devin no está instalado')
+      return `/bin/${agent}`
+    },
+    run: async (file, args) => {
+      runs.push(`${file} ${args.join(' ')}`)
+      if (file.endsWith('codex')) return { stdout: CODEX_MODELS, stderr: '' }
+      if (agyFails) throw new Error('network down')
+      return { stdout: AGY_MODELS, stderr: '' }
+    }
+  })
+  const agents = await catalogs.agents()
+  assert.deepEqual(
+    agents.map((a) => [a.id, a.available, a.path, a.resumable]),
+    [
+      ['claude', true, '/bin/claude', true],
+      ['codex', true, '/bin/codex', true],
+      ['agy', true, '/bin/agy', true],
+      ['devin', false, null, false]
+    ]
+  )
+  assert.ok(agents[3].error?.includes('no está instalado'))
+  assert.deepEqual(agents[3].efforts, [])
+
+  const claude = await catalogs.list('claude')
+  assert.equal(claude.source, 'builtin')
+  assert.deepEqual(claude.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.1', 'Haiku 4.5'])
+  assert.equal(claude.models[0].id, 'claude-opus-5-5')
+
+  const [a, b] = await Promise.all([catalogs.list('codex'), catalogs.list('codex')])
+  assert.equal(a, b, 'concurrent asks share one run')
+  await catalogs.list('codex')
+  assert.equal(runs.filter((r) => r === '/bin/codex debug models').length, 1, 'cached')
+  assert.equal(catalogs.cached('codex')?.length, 2)
+
+  const broken = await catalogs.list('agy')
+  assert.equal(broken.models.length, 0)
+  assert.ok(broken.error?.includes('network down'))
+  assert.equal(catalogs.cached('agy'), null)
+  agyFails = false
+  assert.equal((await catalogs.list('agy')).models.length, 3, 'a failure is retried')
+  assert.equal((await catalogs.list('devin')).error, 'devin no está instalado')
+})

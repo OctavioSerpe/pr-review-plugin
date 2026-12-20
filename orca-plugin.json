@@ -1,0 +1,116 @@
+{
+  "manifestVersion": 2,
+  "id": "pr-review",
+  "name": "PR Review",
+  "version": "0.1.0",
+  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline and multi-line comments with suggestions, reviews, merges, and a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR.",
+  "author": {
+    "name": "Octavio Serpe",
+    "url": "https://github.com/OctavioSerpe"
+  },
+  "repository": "https://github.com/OctavioSerpe/pr-review-plugin",
+  "homepage": "https://github.com/OctavioSerpe/pr-review-plugin",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "pr-review",
+        "title": "PR Review",
+        "icon": "branch",
+        "entry": "src/panel.ts",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "pr-review-editor",
+        "title": "PR Review",
+        "extensions": [
+          ".pr-review.json"
+        ],
+        "entry": "src/editor.ts",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "settings": [
+      {
+        "key": "ghPath",
+        "title": "Path to gh",
+        "description": "Leave empty to find the GitHub CLI on PATH, /opt/homebrew/bin, /usr/local/bin or ~/.local/bin.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/opt/homebrew/bin/gh",
+        "maxLength": 500
+      },
+      {
+        "key": "claudePath",
+        "title": "Path to claude",
+        "description": "Leave empty to find the Claude Code CLI on PATH or in the usual install folders.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/.local/bin/claude",
+        "maxLength": 500
+      },
+      {
+        "key": "chatModel",
+        "title": "Chat model",
+        "description": "Optional model alias or id passed to `claude --model` for the PR chat (empty: Claude Code's default).",
+        "type": "string",
+        "default": "",
+        "placeholder": "sonnet",
+        "maxLength": 100
+      },
+      {
+        "key": "launchAgent",
+        "title": "Agent for \"Launch agent in workspace\"",
+        "description": "Which agent CLI Orca starts in the PR's workspace when you want an agent to edit code.",
+        "type": "string",
+        "default": "claude",
+        "enum": [
+          "claude",
+          "codex",
+          "gemini",
+          "opencode",
+          "cursor",
+          "copilot"
+        ],
+        "enumLabels": [
+          "Claude Code",
+          "Codex",
+          "Gemini",
+          "OpenCode",
+          "Cursor",
+          "Copilot"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

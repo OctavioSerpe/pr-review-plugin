@@ -1,0 +1,967 @@
+// The worker's handlers over a mock Orca host, with `gh`, `git` and `claude` faked: every
+// GitHub call is checked for its exact argv and stdin body.
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { assert, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
+import { activateWith, diffPage, validAttachments } from './worker.ts'
+import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
+import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
+
+type Call = { file: string; args: string[]; input?: string; cwd?: string }
+type Reply = string | Error | ((call: Call) => string | Error)
+
+function fakeRunner(routes: [RegExp, Reply][]) {
+  const calls: Call[] = []
+  const run = async (file: string, args: readonly string[], options: RunOptions = {}) => {
+    const call: Call = { file, args: [...args], input: options.input, cwd: options.cwd }
+    calls.push(call)
+    const line = `${path.basename(file)} ${args.join(' ')}`
+    for (const [re, reply] of routes) {
+      if (!re.test(line)) continue
+      const out = typeof reply === 'function' ? reply(call) : reply
+      if (out instanceof Error) throw Object.assign(out, { code: 'action_failed' })
+      return { stdout: out, stderr: '' }
+    }
+    throw Object.assign(new Error(`unexpected command: ${line}`), { code: 'action_failed' })
+  }
+  return { run, calls }
+}
+
+interface FakeChild extends StreamingChild {
+  input: string
+  file: string
+  args: string[]
+  cwd?: string
+  killedWith: string | null
+}
+
+function fakeSpawner(script: (child: FakeChild, emit: (line: string) => void, close: (code: number) => void) => void) {
+  const children: FakeChild[] = []
+  const spawn: Spawner = (file, args, options) => {
+    const events = new EventEmitter()
+    const stdout = new EventEmitter()
+    const stderr = new EventEmitter()
+    let closed = false
+    const close = (code: number | null, signal: string | null = null) => {
+      if (closed) return
+      closed = true
+      setTimeout(() => events.emit('close', code, signal), 1)
+    }
+    const child: FakeChild = {
+      input: '',
+      file,
+      args: [...args],
+      cwd: options.cwd,
+      killedWith: null,
+      stdout: stdout as unknown as FakeChild['stdout'],
+      stderr: stderr as unknown as FakeChild['stderr'],
+      stdin: {
+        write: (chunk: string) => {
+          child.input += chunk
+          return true
+        },
+        end: (chunk?: string) => {
+          if (chunk) child.input += chunk
+          setTimeout(() => script(child, (line) => stdout.emit('data', `${line}\n`), (code) => close(code)), 1)
+        },
+        on: () => undefined
+      },
+      kill: (signal?: string) => {
+        child.killedWith = signal ?? 'SIGTERM'
+        close(null, child.killedWith)
+        return true
+      },
+      on: ((event: string, listener: (...a: any[]) => void) => {
+        events.on(event, listener)
+        return child
+      }) as FakeChild['on']
+    }
+    children.push(child)
+    return child
+  }
+  return { spawn, children }
+}
+
+const paramsOf = (host: MockHost, method: string) => host.calls.filter((c) => c.method === method).map((c) => c.params)
+const hasCode = (code: string) => (error: unknown) => (error as { code?: string }).code === code
+
+async function until(check: () => boolean, ms = 3000): Promise<void> {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > ms) throw new Error('timed out waiting')
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
+const REPO = 'octo/demo'
+
+function worker(
+  routes: [RegExp, Reply][],
+  options: { host?: MockHost; script?: Parameters<typeof fakeSpawner>[0]; missing?: string[] } = {}
+) {
+  const runner = fakeRunner(routes)
+  const spawner = fakeSpawner(options.script ?? ((_c, _e, close) => close(0)))
+  const module = {
+    default: (orca: OrcaWorkerApi) => {
+      activateWith(orca, {
+        run: runner.run,
+        spawn: spawner.spawn,
+        resolve: async (name) => {
+          if (options.missing?.includes(name)) throw new Error(`No se encontró ${name}.`)
+          return `/fake/bin/${name}`
+        },
+        flushMs: 5
+      })
+    }
+  }
+  return { runner, spawner, mount: () => mountWorker(module, options.host ? { host: options.host } : undefined) }
+}
+
+const ROLLUP = [
+  { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://ci/1' },
+  { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS', conclusion: '' },
+  { __typename: 'StatusContext', context: 'deploy', state: 'FAILURE', targetUrl: 'https://ci/2' }
+]
+
+const LIST_JSON = JSON.stringify([
+  {
+    number: 7,
+    title: 'Add feature',
+    author: { login: 'alice', is_bot: false },
+    headRefName: 'feat',
+    baseRefName: 'main',
+    isDraft: false,
+    state: 'OPEN',
+    reviewDecision: 'REVIEW_REQUIRED',
+    statusCheckRollup: ROLLUP,
+    additions: 10,
+    deletions: 2,
+    updatedAt: '2026-12-01T00:00:00Z',
+    url: 'https://github.com/octo/demo/pull/7'
+  }
+])
+
+const VIEW_JSON = JSON.stringify({
+  number: 7,
+  title: 'Add feature',
+  body: 'Body',
+  author: { login: 'alice' },
+  state: 'OPEN',
+  isDraft: false,
+  headRefName: 'feat',
+  baseRefName: 'main',
+  headRefOid: 'abc1234def',
+  additions: 10,
+  deletions: 2,
+  changedFiles: 1,
+  createdAt: '2026-11-30T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+  mergedAt: null,
+  closedAt: null,
+  url: 'https://github.com/octo/demo/pull/7',
+  reviewDecision: '',
+  statusCheckRollup: ROLLUP,
+  comments: [{ id: 'IC_1', author: { login: 'bob' }, body: 'nice', createdAt: '2026-12-01T01:00:00Z', url: 'https://github.com/c/1' }],
+  reviews: [{ id: 'PRR_1', author: { login: 'bob' }, state: 'APPROVED', body: '', submittedAt: '2026-12-01T02:00:00Z' }],
+  files: [{ path: 'src/a.ts', additions: 10, deletions: 2, changeType: 'MODIFIED' }],
+  labels: [{ name: 'bug' }],
+  mergeable: 'MERGEABLE'
+})
+
+const THREADS_JSON = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        reviewThreads: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            {
+              id: 'PRRT_1',
+              isResolved: false,
+              isOutdated: false,
+              path: 'src/a.ts',
+              line: 3,
+              originalLine: 3,
+              startLine: null,
+              diffSide: 'RIGHT',
+              comments: { nodes: [{ id: 'C1', databaseId: 11, author: { login: 'bob' }, body: 'why?', createdAt: '2026-12-01T03:00:00Z', url: 'https://github.com/t/1' }] }
+            }
+          ]
+        }
+      }
+    }
+  }
+})
+
+const DIFF = [
+  'diff --git a/src/a.ts b/src/a.ts',
+  '--- a/src/a.ts',
+  '+++ b/src/a.ts',
+  '@@ -1,2 +1,3 @@',
+  ' a',
+  '-b',
+  '+c',
+  '+d',
+  'diff --git a/src/b.ts b/src/b.ts',
+  'new file mode 100644',
+  '--- /dev/null',
+  '+++ b/src/b.ts',
+  '@@ -0,0 +1 @@',
+  '+x',
+  ''
+].join('\n')
+
+const PR_ROUTES: [RegExp, Reply][] = [
+  [/^gh pr view 7 --repo octo\/demo --json /, VIEW_JSON],
+  [/^gh api graphql --input -$/, THREADS_JSON],
+  [/^gh api user --jq \.login$/, 'erin\n'],
+  [/^gh pr diff 7 --repo octo\/demo$/, DIFF]
+]
+
+test('pr.list runs gh pr list and summarizes checks', async () => {
+  const w = worker([[/^gh pr list /, LIST_JSON]])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30 })
+  assert.deepEqual(w.runner.calls[0].args, ['pr', 'list', '--repo', 'octo/demo', '--state', 'open', '--limit', '30', '--json', LIST_FIELDS])
+  assert.equal(out.prs.length, 1)
+  const pr = out.prs[0]
+  assert.equal(pr.author, 'alice')
+  assert.deepEqual(pr.checks, { state: 'failure', total: 3, passed: 1, failed: 1, pending: 1, skipped: 0 })
+  assert.equal(pr.reviewDecision, 'REVIEW_REQUIRED')
+  assert.deepEqual(mounted.refusals, [])
+  await mounted.deactivate()
+})
+
+test('pr.list refuses a repo that is not owner/repo', async () => {
+  const w = worker([])
+  const mounted = await w.mount()
+  await assert.rejects(mounted.request('pr.list', { repo: '--help', state: 'open' }), hasCode('invalid_params'))
+  assert.equal(w.runner.calls.length, 0)
+  await mounted.deactivate()
+})
+
+test('pr.get merges the PR, its review threads (GraphQL) and the viewer', async () => {
+  const w = worker(PR_ROUTES)
+  const mounted = await w.mount()
+  const pr = await mounted.request('pr.get', { repo: REPO, number: 7 })
+  assert.equal(pr.headRefOid, 'abc1234def')
+  assert.equal(pr.viewer, 'erin')
+  assert.deepEqual(pr.labels, ['bug'])
+  assert.equal(pr.comments[0].author, 'bob')
+  assert.equal(pr.reviews[0].state, 'APPROVED')
+  assert.deepEqual(pr.threads, [
+    {
+      id: 'PRRT_1',
+      isResolved: false,
+      isOutdated: false,
+      path: 'src/a.ts',
+      line: 3,
+      originalLine: 3,
+      startLine: null,
+      diffSide: 'RIGHT',
+      comments: [{ id: 'C1', databaseId: 11, author: 'bob', body: 'why?', createdAt: '2026-12-01T03:00:00Z', url: 'https://github.com/t/1' }]
+    }
+  ])
+  assert.equal(pr.checks.items?.[0].status, 'failure', 'failures sort first')
+  const graphql = w.runner.calls.find((c) => c.args.includes('graphql'))
+  const body = JSON.parse(graphql?.input ?? '{}')
+  assert.ok(body.query.includes('reviewThreads'))
+  assert.deepEqual(body.variables, { owner: 'octo', repo: 'demo', number: 7, cursor: null })
+  await mounted.deactivate()
+})
+
+test('pr.diff answers parsed files and pages big diffs', async () => {
+  const w = worker(PR_ROUTES)
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(out.nextCursor, null)
+  assert.deepEqual(out.files.map((f) => [f.path, f.status, f.additions, f.deletions]), [
+    ['src/a.ts', 'modified', 2, 1],
+    ['src/b.ts', 'added', 1, 0]
+  ])
+  assert.ok(out.files[0].patch.startsWith('@@ -1,2 +1,3 @@'))
+  // Cached: a second page request does not run gh again.
+  await mounted.request('pr.diff', { repo: REPO, number: 7, cursor: 0 })
+  assert.equal(w.runner.calls.filter((c) => c.args[1] === 'diff').length, 1)
+
+  const big = Array.from({ length: 5 }, (_, i) => ({
+    path: `f${i}`,
+    oldPath: `f${i}`,
+    status: 'modified' as const,
+    binary: false,
+    additions: 1,
+    deletions: 0,
+    patch: 'x'.repeat(400)
+  }))
+  const page1 = diffPage(big, 0, 1300)
+  assert.deepEqual([page1.files.length, page1.nextCursor], [2, 2])
+  const page2 = diffPage(big, 2, 1300)
+  assert.deepEqual([page2.files.length, page2.nextCursor], [2, 4])
+  const huge = diffPage([{ ...big[0], patch: `${'y'.repeat(900)}\n${'z'.repeat(900)}` }], 0, 1300)
+  assert.equal(huge.files[0].truncated, true)
+  assert.ok(huge.files[0].patch.length < 1300)
+  await mounted.deactivate()
+})
+
+const VIEW_FULL = JSON.stringify({
+  ...JSON.parse(VIEW_JSON),
+  mergeStateStatus: 'BEHIND',
+  commits: [
+    {
+      oid: 'aaaaaaa1111111',
+      messageHeadline: 'feat: first',
+      messageBody: 'More detail',
+      authors: [{ login: 'alice', name: 'Alice A', email: 'alice@example.com' }],
+      authoredDate: '2026-11-30T00:00:00Z',
+      committedDate: '2026-11-30T01:00:00Z'
+    },
+    {
+      oid: 'bbbbbbb2222222',
+      messageHeadline: 'fix: second',
+      messageBody: '',
+      authors: [{ login: '', name: 'Build Bot', email: 'bot@example.com' }],
+      authoredDate: '2026-12-01T00:00:00Z',
+      committedDate: ''
+    }
+  ],
+  reviewRequests: [{ __typename: 'User', login: 'carol' }, { __typename: 'Team', slug: 'core', name: 'Core' }],
+  latestReviews: [
+    { author: { login: 'bob' }, state: 'APPROVED', submittedAt: '2026-12-01T02:00:00Z' },
+    { author: { login: 'dave' }, state: 'CHANGES_REQUESTED', submittedAt: '2026-12-01T03:00:00Z' },
+    { author: { login: 'alice' }, state: 'COMMENTED', submittedAt: '2026-12-01T04:00:00Z' },
+    { author: { login: 'carol' }, state: 'COMMENTED', submittedAt: '2026-12-01T05:00:00Z' }
+  ]
+})
+
+test('pr.get lists the commits (never their emails), reviewers and branch state', async () => {
+  const w = worker([[/^gh pr view 7 --repo octo\/demo --json /, VIEW_FULL], ...PR_ROUTES.slice(1)])
+  const mounted = await w.mount()
+  const pr = await mounted.request('pr.get', { repo: REPO, number: 7 })
+  const viewArgs = w.runner.calls[0].args
+  const fields = viewArgs[viewArgs.indexOf('--json') + 1].split(',')
+  for (const f of ['commits', 'reviewRequests', 'latestReviews', 'mergeStateStatus', 'mergeable']) assert.ok(fields.includes(f), f)
+  assert.deepEqual(pr.commits, [
+    { oid: 'aaaaaaa1111111', headline: 'feat: first', body: 'More detail', author: 'alice', date: '2026-11-30T01:00:00Z' },
+    { oid: 'bbbbbbb2222222', headline: 'fix: second', body: '', author: 'Build Bot', date: '2026-12-01T00:00:00Z' }
+  ])
+  assert.ok(!JSON.stringify(pr).includes('@example.com'), 'commit emails never reach the frame')
+  // Changes requested first, then approvals, then pending (a re-request makes carol pending
+  // again); the author's own review is left out.
+  assert.deepEqual(pr.reviewers, [
+    { login: 'dave', kind: 'user', state: 'CHANGES_REQUESTED' },
+    { login: 'bob', kind: 'user', state: 'APPROVED' },
+    { login: 'carol', kind: 'user', state: 'PENDING' },
+    { login: 'core', kind: 'team', state: 'PENDING' }
+  ])
+  assert.equal(pr.mergeStateStatus, 'BEHIND')
+  assert.deepEqual(toCommits(undefined), [])
+  assert.deepEqual(toReviewers(null, [{ author: { login: 'ghost' }, state: 'APPROVED' }], 'x'), [])
+  await mounted.deactivate()
+})
+
+test('pr.diff with a commit reads that commit from the API and caches it', async () => {
+  const w = worker([[/^gh api -H Accept: application\/vnd\.github\.diff repos\/octo\/demo\/commits\/abc1234def$/, DIFF]])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.diff', { repo: REPO, number: 7, commit: 'abc1234def' })
+  assert.deepEqual(w.runner.calls[0].args, ['api', '-H', 'Accept: application/vnd.github.diff', 'repos/octo/demo/commits/abc1234def'])
+  assert.deepEqual(out.files.map((f) => f.path), ['src/a.ts', 'src/b.ts'])
+  await mounted.request('pr.diff', { repo: REPO, number: 7, commit: 'abc1234def' })
+  assert.equal(w.runner.calls.length, 1, 'a commit diff never changes, so it is cached')
+  await assert.rejects(mounted.request('pr.diff', { repo: REPO, number: 7, commit: 'HEAD~1' }), hasCode('invalid_params'))
+  assert.equal(w.runner.calls.length, 1)
+  await mounted.deactivate()
+})
+
+test('pr.file reads a file at a commit with an encoded, checked path', async () => {
+  const w = worker([[/^gh api -H Accept: application\/vnd\.github\.raw repos\/octo\/demo\/contents\/src\/a%20b\.ts\?ref=abc1234def$/, 'one\ntwo\n']])
+  const mounted = await w.mount()
+  assert.deepEqual(await mounted.request('pr.file', { repo: REPO, path: 'src/a b.ts', ref: 'abc1234def' }), { text: 'one\ntwo\n', truncated: false })
+  await assert.rejects(mounted.request('pr.file', { repo: REPO, path: '../outside.txt', ref: 'abc1234def' }), hasCode('invalid_params'))
+  await assert.rejects(mounted.request('pr.file', { repo: REPO, path: '/abs/path.txt', ref: 'abc1234def' }), hasCode('invalid_params'))
+  await assert.rejects(mounted.request('pr.file', { repo: REPO, path: 'src/a.ts', ref: 'main' }), hasCode('invalid_params'))
+  assert.equal(w.runner.calls.length, 1)
+  await mounted.deactivate()
+})
+
+test('pr.merge runs gh pr merge with each method and answers the refreshed PR', async () => {
+  let merged = false
+  const w = worker([
+    [/^gh pr merge 7 --repo octo\/demo /, () => ((merged = true), '')],
+    [/^gh pr view 7 --repo octo\/demo --json /, () => (merged ? JSON.stringify({ ...JSON.parse(VIEW_JSON), state: 'MERGED', mergedAt: '2026-12-02T00:00:00Z' }) : VIEW_JSON)],
+    ...PR_ROUTES.slice(1)
+  ])
+  const mounted = await w.mount()
+  const mergeCalls = () => w.runner.calls.filter((c) => c.args[0] === 'pr' && c.args[1] === 'merge')
+
+  const out = await mounted.request('pr.merge', {
+    repo: REPO,
+    number: 7,
+    method: 'squash',
+    deleteBranch: true,
+    subject: 'Add feature (#7)\nsecond line',
+    body: '* one\n* two',
+    headOid: 'abc1234def'
+  })
+  assert.deepEqual(mergeCalls()[0].args, [
+    'pr', 'merge', '7', '--repo', 'octo/demo', '--squash', '--delete-branch',
+    '--match-head-commit=abc1234def', '--subject=Add feature (#7) second line', '--body-file', '-'
+  ])
+  assert.equal(mergeCalls()[0].input, '* one\n* two', 'the message travels on stdin')
+  assert.equal(out.ok, true)
+  assert.equal(out.pr?.state, 'MERGED')
+  assert.equal(mounted.host.callsOf('notifications.show').length, 1)
+
+  await mounted.request('pr.merge', { repo: REPO, number: 7, method: 'merge', subject: 'Merge pull request #7 from feat', body: '   ' })
+  assert.deepEqual(mergeCalls()[1].args, ['pr', 'merge', '7', '--repo', 'octo/demo', '--merge', '--subject=Merge pull request #7 from feat'])
+  assert.equal(mergeCalls()[1].input, undefined)
+
+  // Rebase keeps the commits: no subject or body; a malformed head commit is dropped.
+  await mounted.request('pr.merge', { repo: REPO, number: 7, method: 'rebase', subject: 'x', body: 'y', headOid: 'not-a-sha' })
+  assert.deepEqual(mergeCalls()[2].args, ['pr', 'merge', '7', '--repo', 'octo/demo', '--rebase'])
+
+  await assert.rejects(mounted.request('pr.merge', { repo: REPO, number: 7, method: 'fast-forward' as never }), hasCode('invalid_params'))
+  assert.equal(mergeCalls().length, 3)
+  await mounted.deactivate()
+})
+
+test('a range that starts on the deleted side keeps start_side LEFT', async () => {
+  const w = worker([[/^gh api --method POST repos\/octo\/demo\/pulls\/7\/comments --input -$/, '{"html_url":"https://github.com/i/2"}']])
+  const mounted = await w.mount()
+  await mounted.request('pr.inlineComment', {
+    repo: REPO,
+    number: 7,
+    commitId: 'abc1234def',
+    comment: { path: 'src/a.ts', line: 3, side: 'RIGHT', startLine: 2, startSide: 'LEFT', body: 'both sides' }
+  })
+  assert.deepEqual(JSON.parse(w.runner.calls[0].input ?? ''), {
+    path: 'src/a.ts',
+    line: 3,
+    side: 'RIGHT',
+    start_line: 2,
+    start_side: 'LEFT',
+    body: 'both sides',
+    commit_id: 'abc1234def'
+  })
+  await mounted.deactivate()
+})
+
+test('chat attachments are validated and capped', () => {
+  assert.deepEqual(
+    validAttachments([
+      { kind: 'file', path: 'src/a.ts', code: 'ignored' },
+      { kind: 'lines', path: 'src/b.ts', startLine: 9, endLine: 4, side: 'LEFT', code: 'x', hunkHeader: 'fn()' },
+      { kind: 'lines', path: 'src/c.ts' },
+      { kind: 'other', path: 'x' },
+      { kind: 'file', path: '' },
+      null
+    ]),
+    [
+      { kind: 'file', path: 'src/a.ts' },
+      { kind: 'lines', path: 'src/b.ts', side: 'LEFT', startLine: 4, endLine: 9, code: 'x', hunkHeader: 'fn()' }
+    ]
+  )
+  assert.equal(validAttachments(Array.from({ length: 30 }, (_, i) => ({ kind: 'file', path: `f${i}` }))).length, 12)
+  assert.deepEqual(validAttachments('nope'), [])
+})
+
+test('pr.review sends one batch with inline comments on stdin and notifies', async () => {
+  const w = worker([[/^gh api --method POST repos\/octo\/demo\/pulls\/7\/reviews --input -$/, '{"html_url":"https://github.com/r/1","state":"CHANGES_REQUESTED"}']])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.review', {
+    repo: REPO,
+    number: 7,
+    commitId: 'abc1234def',
+    event: 'REQUEST_CHANGES',
+    body: 'Please fix',
+    comments: [
+      { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'one' },
+      { path: 'src/a.ts', line: 2, startLine: 5, side: 'LEFT', body: 'range' }
+    ]
+  })
+  assert.deepEqual(out, { ok: true, url: 'https://github.com/r/1', state: 'CHANGES_REQUESTED' })
+  assert.deepEqual(JSON.parse(w.runner.calls[0].input ?? ''), {
+    event: 'REQUEST_CHANGES',
+    body: 'Please fix',
+    comments: [
+      { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'one' },
+      { path: 'src/a.ts', line: 5, side: 'LEFT', body: 'range', start_line: 2, start_side: 'LEFT' }
+    ],
+    commit_id: 'abc1234def'
+  })
+  assert.equal(mounted.host.callsOf('notifications.show').length, 1)
+  await mounted.deactivate()
+})
+
+test('pr.review refuses an empty comment review before calling GitHub', async () => {
+  const w = worker([])
+  const mounted = await w.mount()
+  await assert.rejects(
+    mounted.request('pr.review', { repo: REPO, number: 7, commitId: 'abc1234', event: 'COMMENT', body: '  ', comments: [] }),
+    hasCode('invalid_params')
+  )
+  await assert.rejects(
+    mounted.request('pr.review', { repo: REPO, number: 7, commitId: 'abc1234', event: 'COMMENT', body: 'x', comments: [{ path: 'a', line: 0, side: 'RIGHT', body: 'b' }] }),
+    hasCode('invalid_params')
+  )
+  assert.equal(w.runner.calls.length, 0)
+  await mounted.deactivate()
+})
+
+test('comments, inline comments, replies and resolve go through gh without a shell', async () => {
+  const w = worker([
+    [/^gh pr comment 7 --repo octo\/demo --body-file -$/, 'https://github.com/octo/demo/pull/7#issuecomment-1\n'],
+    [/^gh api --method POST repos\/octo\/demo\/pulls\/7\/comments --input -$/, '{"html_url":"https://github.com/i/1"}'],
+    [
+      /^gh api graphql --input -$/,
+      (call) => {
+        const q = JSON.parse(call.input ?? '{}').query as string
+        if (q.includes('addPullRequestReviewThreadReply')) {
+          return JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: 'C2', databaseId: 12, author: { login: 'me' }, body: 'done', createdAt: 'now' } } } })
+        }
+        if (q.includes('unresolveReviewThread')) return JSON.stringify({ data: { unresolveReviewThread: { thread: { id: 'PRRT_1', isResolved: false } } } })
+        return JSON.stringify({ data: { resolveReviewThread: { thread: { id: 'PRRT_1', isResolved: true } } } })
+      }
+    ]
+  ])
+  const mounted = await w.mount()
+  const body = 'Looks good; `rm -rf /` $(whoami) "quoted"'
+  const comment = await mounted.request('pr.comment', { repo: REPO, number: 7, body })
+  assert.equal(comment.url, 'https://github.com/octo/demo/pull/7#issuecomment-1')
+  assert.equal(w.runner.calls[0].input, body, 'the body travels on stdin, untouched')
+
+  const inline = await mounted.request('pr.inlineComment', {
+    repo: REPO,
+    number: 7,
+    commitId: 'abc1234def',
+    comment: { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'nit' }
+  })
+  assert.equal(inline.url, 'https://github.com/i/1')
+  assert.deepEqual(JSON.parse(w.runner.calls[1].input ?? ''), { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'nit', commit_id: 'abc1234def' })
+
+  const reply = await mounted.request('pr.reply', { repo: REPO, threadId: 'PRRT_1', body: 'done' })
+  assert.equal(reply.comment?.author, 'me')
+  assert.deepEqual(JSON.parse(w.runner.calls[2].input ?? '').variables, { threadId: 'PRRT_1', body: 'done' })
+
+  assert.deepEqual(await mounted.request('pr.resolve', { repo: REPO, threadId: 'PRRT_1', resolved: true }), { ok: true, isResolved: true })
+  assert.deepEqual(await mounted.request('pr.resolve', { repo: REPO, threadId: 'PRRT_1', resolved: false }), { ok: true, isResolved: false })
+  assert.ok(w.runner.calls.every((c) => c.file === '/fake/bin/gh'))
+  await mounted.deactivate()
+})
+
+const WS_PATH = '/Users/me/code/demo'
+const WS_ID = `repo-1::${WS_PATH}`
+
+function workspaceHost(extra: Record<string, unknown> = {}, wsPath = WS_PATH, wsId = WS_ID) {
+  return mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: wsId, branch: 'feat', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [
+          { id: wsId, kind: 'worktree', name: 'demo', project: 'demo', projectId: 'p1', path: wsPath, branch: 'refs/heads/feat', hostId: 'local' },
+          { id: 'repo-2::/Users/me/code/other', kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: '/Users/me/code/other', branch: 'main', hostId: 'local' },
+          { id: 'ssh-1::/srv/demo', kind: 'worktree', name: 'remote', project: 'demo', projectId: 'p3', path: '/srv/demo', branch: 'feat', hostId: 'ssh:box' }
+        ],
+        truncated: false
+      },
+      'project.list': {
+        projects: [
+          { id: 'p1', name: 'demo', kind: 'git', hostId: 'local', path: wsPath },
+          { id: 'p2', name: 'other', kind: 'git', hostId: 'local', path: '/Users/me/code/other' },
+          { id: 'p4', name: 'notes', kind: 'folder', hostId: 'local', path: '/Users/me/notes' }
+        ],
+        truncated: false
+      },
+      'editor.open': { opened: true },
+      'agent.launch': { terminalId: 'term-9' },
+      ...extra
+    }
+  })
+}
+
+function gitRoutes(wsPath = WS_PATH): [RegExp, Reply][] {
+  return [
+    [new RegExp(`^git -C ${wsPath.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} remote get-url origin$`), 'git@github.com:octo/demo.git\n'],
+    [/^git -C \/Users\/me\/code\/other remote get-url origin$/, 'https://github.com/acme/other.git\n'],
+    [/^gh api user --jq \.login$/, 'erin\n']
+  ]
+}
+
+test('repo.context follows the focused workspace and lists Orca projects', async () => {
+  const w = worker(gitRoutes(), { host: workspaceHost() })
+  const mounted = await w.mount()
+  const ctx = await mounted.request('repo.context')
+  assert.deepEqual(ctx.current, { slug: 'octo/demo', label: 'demo', source: 'workspace' })
+  assert.deepEqual(ctx.options.map((o) => [o.slug, o.source]), [
+    ['octo/demo', 'workspace'],
+    ['acme/other', 'project']
+  ])
+  assert.equal(ctx.viewer, 'erin')
+  assert.deepEqual(ctx.workspace, { id: WS_ID, name: 'demo', path: WS_PATH, branch: 'feat', local: true })
+  const remembered = await mounted.request('repo.remember', { repo: 'https://github.com/foo/bar' })
+  assert.ok(remembered.options.some((o) => o.slug === 'foo/bar' && o.source === 'recent'))
+  assert.deepEqual(mounted.refusals, [])
+  await mounted.deactivate()
+})
+
+test('pr.openEditor writes the pointer file, excludes it from git and opens a tab', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    const w = worker(
+      [[/^git rev-parse --git-path info\/exclude$/, '.git/info/exclude\n'], ...gitRoutes(dir)],
+      { host: workspaceHost({}, dir, `repo-1::${dir}`) }
+    )
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, title: 'Add feature', url: 'https://github.com/octo/demo/pull/7' })
+    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
+    const pointer = JSON.parse(await readFile(path.join(dir, '.orca-pr-review', 'octo__demo__pr-7.pr-review.json'), 'utf8'))
+    assert.deepEqual(pointer, { kind: 'orca-pr-review', version: 1, repo: 'octo/demo', number: 7, title: 'Add feature', url: 'https://github.com/octo/demo/pull/7' })
+    const exclude = await readFile(path.join(dir, '.git', 'info', 'exclude'), 'utf8')
+    assert.ok(exclude.split('\n').includes('.orca-pr-review/'))
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open')[0], { workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' })
+    // Opening again neither duplicates the exclude line nor fails.
+    await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+    const again = await readFile(path.join(dir, '.git', 'info', 'exclude'), 'utf8')
+    assert.equal(again.split('\n').filter((l) => l === '.orca-pr-review/').length, 1)
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pr.openEditor reports when there is no focused workspace', async () => {
+  const w = worker([], { host: mockHost({ results: { 'workspace.readContext': null, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+  assert.equal(out.opened, false)
+  assert.ok(out.reason)
+  await mounted.deactivate()
+})
+
+test('pr.launchAgent starts the agent in the workspace on the PR branch', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes()], { host: workspaceHost() })
+  const mounted = await w.mount()
+  const ws = await mounted.request('pr.agentWorkspace', { repo: REPO, headRefName: 'feat' })
+  assert.deepEqual(ws.workspace, { workspaceId: WS_ID, name: 'demo', branch: 'feat', onHeadBranch: true })
+  const out = await mounted.request('pr.launchAgent', { repo: REPO, number: 7, instructions: 'Fix the review comments' })
+  assert.deepEqual(out, { terminalId: 'term-9', workspaceId: WS_ID, workspaceName: 'demo', agent: 'claude', agentLabel: 'Claude' })
+  const launch = paramsOf(mounted.host, 'agent.launch')[0] as { workspaceId: string; agent: string; prompt: string }
+  assert.equal(launch.agent, 'claude')
+  assert.ok(launch.prompt.includes('octo/demo#7'))
+  assert.ok(launch.prompt.includes('checked out on the PR head branch'))
+  assert.ok(launch.prompt.endsWith('Fix the review comments'))
+
+  // The agent picked in the chat bar launches under Orca's id for it; agent.launch takes no model.
+  const agy = await mounted.request('pr.launchAgent', {
+    repo: REPO,
+    number: 7,
+    agent: { agent: 'agy', model: 'gemini-4-neon', effort: 'high' }
+  })
+  assert.deepEqual([agy.agent, agy.agentLabel], ['agy', 'Antigravity'])
+  const second = paramsOf(mounted.host, 'agent.launch')[1] as Record<string, unknown>
+  assert.equal(second.agent, 'antigravity')
+  assert.deepEqual(Object.keys(second).sort(), ['agent', 'prompt', 'workspaceId'])
+  await mounted.deactivate()
+})
+
+const STREAM = [
+  '{"type":"system","subtype":"init","session_id":"sess-1"}',
+  '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}',
+  '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hola, "}}}',
+  '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"el PR agrega c."}}}',
+  '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hola, el PR agrega c."},{"type":"tool_use","name":"Read","input":{"file_path":"/x/src/a.ts"}}]}}',
+  '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}',
+  '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Listo."}}}',
+  '{"type":"result","subtype":"success","is_error":false,"result":"Listo.","session_id":"sess-1"}'
+]
+
+test('chat.send streams claude output, saves history and resumes the session', async () => {
+  const host = workspaceHost()
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host,
+    script: (_child, emit, close) => {
+      for (const line of STREAM) emit(line)
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  const sent = await mounted.request('chat.send', {
+    repo: REPO,
+    number: 7,
+    text: '¿Qué hace?',
+    selection: { path: 'src/a.ts', side: 'RIGHT', startLine: 2, endLine: 3, code: 'c\nd' }
+  })
+  assert.equal(sent.key, 'chat:octo/demo#7')
+  assert.equal(sent.message.context, 'src/a.ts:2-3')
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+
+  const child = w.spawner.children[0]
+  assert.equal(child.cwd, WS_PATH, 'runs in the local checkout of the PR branch')
+  assert.deepEqual(child.args.slice(0, 5), ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'])
+  assert.ok(!child.args.includes('--resume'))
+  assert.ok(child.input.includes('# Pull request context'))
+  assert.ok(child.input.includes('PR #7: Add feature'))
+  assert.ok(child.input.includes('```diff'))
+  assert.ok(child.input.includes('`src/a.ts`, lines 2–3'))
+  assert.ok(child.input.trim().endsWith('¿Qué hace?'))
+
+  const deltas = mounted.posts.filter((p) => p.event === 'chat.delta').map((p) => p.payload as { delta: string; seq: number; activity?: string })
+  assert.equal(deltas.map((d) => d.delta).join(''), 'Hola, el PR agrega c.\n\nListo.')
+  assert.deepEqual(deltas.map((d) => d.seq), deltas.map((_, i) => i + 1))
+  assert.ok(deltas.some((d) => d.activity === 'Leyendo a.ts'))
+  const done = mounted.posts.find((p) => p.event === 'chat.done')?.payload as { message: { text: string; status: string }; sessionId: string }
+  assert.equal(done.message.text, 'Hola, el PR agrega c.\n\nListo.')
+  assert.equal(done.sessionId, 'sess-1')
+
+  const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.equal(history.sessionId, 'sess-1')
+  assert.equal(history.contextHeadOid, 'abc1234def')
+  assert.equal(history.runningRunId, null)
+  assert.deepEqual(history.messages.map((m) => m.role), ['user', 'assistant'])
+
+  // The next turn resumes the session and does not resend the whole PR context.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Y los tests?' })
+  await until(() => mounted.posts.filter((p) => p.event === 'chat.done').length === 2)
+  const second = w.spawner.children[1]
+  assert.deepEqual(second.args.slice(second.args.indexOf('--resume'), second.args.indexOf('--resume') + 2), ['--resume', 'sess-1'])
+  assert.equal(second.input.trim(), 'Y los tests?')
+
+  await mounted.request('chat.clear', { repo: REPO, number: 7 })
+  assert.deepEqual((await mounted.request('chat.history', { repo: REPO, number: 7 })).messages, [])
+  await mounted.deactivate()
+})
+
+test('chat.send with @file sends the tagged file diff and its content at the PR head', async () => {
+  const host = workspaceHost()
+  const w = worker(
+    [
+      ...PR_ROUTES,
+      ...gitRoutes(),
+      [/^gh api -H Accept: application\/vnd\.github\.raw repos\/octo\/demo\/contents\/src\/a\.ts\?ref=abc1234def$/, 'a\nc\nd\n']
+    ],
+    {
+      host,
+      script: (_child, emit, close) => {
+        for (const line of STREAM) emit(line)
+        close(0)
+      }
+    }
+  )
+  const mounted = await w.mount()
+  const sent = await mounted.request('chat.send', {
+    repo: REPO,
+    number: 7,
+    text: 'Explicá estos cambios',
+    attachments: [
+      { kind: 'file', path: 'src/a.ts' },
+      { kind: 'lines', path: 'src/b.ts', side: 'RIGHT', startLine: 1, endLine: 1, code: 'x' }
+    ]
+  })
+  assert.equal(sent.message.context, 'src/a.ts · src/b.ts:1')
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  const input = w.spawner.children[0].input
+  assert.ok(input.includes('## File the user tagged: `src/a.ts`'))
+  assert.ok(input.includes('Its diff in this PR:\n```diff\n@@ -1,2 +1,3 @@'))
+  assert.ok(input.includes('Its full content at the PR head:\n```ts\na\nc\nd\n'))
+  assert.ok(input.includes('`src/b.ts`, line 1 (head/new side):'))
+  assert.ok(input.trim().endsWith('Explicá estos cambios'))
+  assert.ok(w.runner.calls.some((c) => c.args.includes('repos/octo/demo/contents/src/a.ts?ref=abc1234def')))
+  await mounted.deactivate()
+})
+
+test('chat.cancel kills the running claude process', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host: workspaceHost(),
+    script: (_child, emit) => {
+      emit('{"type":"system","subtype":"init","session_id":"sess-2"}')
+      emit('{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Pensando en"}}}')
+      // never closes on its own
+    }
+  })
+  const mounted = await w.mount()
+  const { runId } = await mounted.request('chat.send', { repo: REPO, number: 7, text: 'largo' })
+  await until(() => mounted.posts.some((p) => p.event === 'chat.delta'))
+  const status = await mounted.request('chat.status', { runId })
+  assert.equal(status?.running, true)
+  assert.equal(status?.text, 'Pensando en')
+  await assert.rejects(mounted.request('chat.send', { repo: REPO, number: 7, text: 'otra' }), hasCode('conflict'))
+  assert.deepEqual(await mounted.request('chat.cancel', { runId }), { ok: true })
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  assert.equal(w.spawner.children[0].killedWith, 'SIGTERM')
+  const done = mounted.posts.find((p) => p.event === 'chat.done')?.payload as { message: { status: string; text: string } }
+  assert.deepEqual([done.message.status, done.message.text], ['cancelled', 'Pensando en'])
+  await mounted.deactivate()
+})
+
+test('chat errors reach the frame with claude stderr', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host: workspaceHost(),
+    script: (child, _emit, close) => {
+      ;(child.stderr as unknown as EventEmitter).emit('data', 'Error: not logged in\n')
+      close(1)
+    }
+  })
+  const mounted = await w.mount()
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola' })
+  await until(() => mounted.posts.some((p) => p.event === 'chat.error'))
+  const error = mounted.posts.find((p) => p.event === 'chat.error')?.payload as { error: string; message: unknown }
+  assert.ok(error.error.includes('not logged in'))
+  assert.equal(error.message, null)
+  await mounted.deactivate()
+})
+
+const CODEX_STREAM = [
+  '{"type":"thread.started","thread_id":"th-9"}',
+  '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"/bin/zsh -lc \'cat src/a.ts\'"}}',
+  '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"El PR cambia a.ts."}}',
+  '{"type":"turn.completed","usage":{}}'
+]
+
+const CODEX_CATALOG = JSON.stringify({
+  models: [
+    {
+      slug: 'gpt-6.2-sol',
+      display_name: 'GPT-6.2-Sol',
+      visibility: 'list',
+      priority: 1,
+      supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }]
+    }
+  ]
+})
+
+test('chat.agents lists the CLIs found on the host; chat.models asks each CLI', async () => {
+  const w = worker(
+    [
+      [/^codex debug models$/, CODEX_CATALOG],
+      [/^agy models$/, 'gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\n']
+    ],
+    { host: workspaceHost(), missing: ['devin'] }
+  )
+  const mounted = await w.mount()
+  const { agents } = await mounted.request('chat.agents', {})
+  assert.deepEqual(agents.map((a) => [a.id, a.label, a.available]), [
+    ['claude', 'Claude', true],
+    ['codex', 'Codex', true],
+    ['agy', 'Antigravity', true],
+    ['devin', 'Devin', false]
+  ])
+  const codex = await mounted.request('chat.models', { agent: 'codex' })
+  assert.deepEqual(codex.models, [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'high'] }])
+  assert.equal(codex.source, 'cli')
+  const agy = await mounted.request('chat.models', { agent: 'agy' })
+  assert.deepEqual(agy.models, [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high'] }], 'no variant ids leak to the frame')
+  const devin = await mounted.request('chat.models', { agent: 'devin' })
+  assert.deepEqual([devin.models, devin.efforts], [[], []])
+  assert.ok(devin.error?.includes('devin'))
+  await assert.rejects(mounted.request('chat.models', { agent: 'gemini' as never }), hasCode('invalid_params'))
+  await mounted.deactivate()
+})
+
+test('chat.send runs the picked agent, stamps who answered and recaps the chat when the agent changes', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^codex debug models$/, CODEX_CATALOG]], {
+    host: workspaceHost(),
+    script: (child, emit, close) => {
+      if (child.file.endsWith('/codex')) for (const line of CODEX_STREAM) emit(line)
+      else if (child.file.endsWith('/devin')) emit('Devin dice: todo bien.')
+      else for (const line of STREAM) emit(line)
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  const doneCount = () => mounted.posts.filter((p) => p.event === 'chat.done').length
+  const lastDone = () =>
+    mounted.posts.filter((p) => p.event === 'chat.done').pop()?.payload as { message: { text: string; by?: { label: string; agent: string } } }
+
+  // Codex, with a model from its catalog and an effort it supports.
+  const sent = await mounted.request('chat.send', {
+    repo: REPO,
+    number: 7,
+    text: '¿Qué cambia?',
+    agent: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }
+  })
+  assert.equal(sent.by.label, 'Codex · GPT-6.2-Sol (high)')
+  await until(() => doneCount() === 1)
+  const codex = w.spawner.children[0]
+  assert.equal(codex.file, '/fake/bin/codex')
+  assert.deepEqual(codex.args, ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"', '-'])
+  assert.ok(codex.input.startsWith('You are a code-review assistant'), 'instructions lead the first message')
+  assert.ok(codex.input.includes('# Pull request context'))
+  assert.equal(lastDone().message.text, 'El PR cambia a.ts.')
+  assert.equal(lastDone().message.by?.label, 'Codex · GPT-6.2-Sol (high)')
+  assert.ok(mounted.posts.some((p) => p.event === 'chat.delta' && (p.payload as { activity?: string }).activity === 'Ejecutando cat src/a.ts'))
+  let history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.deepEqual([history.agent, history.sessionId], ['codex', 'th-9'])
+
+  // Same agent again: resumes its thread.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Más detalle', agent: { agent: 'codex', model: null, effort: null } })
+  await until(() => doneCount() === 2)
+  assert.deepEqual(w.spawner.children[1].args.slice(0, 3), ['exec', 'resume', 'th-9'])
+  assert.equal(w.spawner.children[1].input.trim(), 'Más detalle')
+
+  // Switching to Claude starts a new session that gets the conversation so far.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: '¿Y vos qué opinás?', agent: { agent: 'claude', model: 'claude-opus-5-5', effort: 'max' } })
+  await until(() => doneCount() === 3)
+  const claude = w.spawner.children[2]
+  assert.ok(!claude.args.includes('--resume'))
+  assert.deepEqual(claude.args.slice(claude.args.indexOf('--model'), claude.args.indexOf('--model') + 4), ['--model', 'claude-opus-5-5', '--effort', 'max'])
+  assert.ok(claude.input.includes('# Earlier conversation about this PR'))
+  assert.ok(claude.input.includes('**User**: ¿Qué cambia?'))
+  assert.ok(claude.input.includes('**Assistant (Codex · GPT-6.2-Sol (high))**: El PR cambia a.ts.'))
+  assert.ok(claude.input.includes('# Pull request context'))
+  assert.ok(claude.input.trim().endsWith('¿Y vos qué opinás?'))
+  assert.equal(lastDone().message.by?.label, 'Claude · Opus 5.5 (max)')
+  history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.deepEqual([history.agent, history.sessionId], ['claude', 'sess-1'])
+
+  // Devin keeps no session: every turn carries instructions, PR context and the chat.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Resumí', agent: { agent: 'devin', model: null, effort: 'high' } })
+  await until(() => doneCount() === 4)
+  const devin = w.spawner.children[3]
+  assert.deepEqual(devin.args, ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal'])
+  assert.ok(devin.input.includes('# Earlier conversation about this PR') && devin.input.includes('# Pull request context'))
+  assert.deepEqual([lastDone().message.text, lastDone().message.by?.label], ['Devin dice: todo bien.', 'Devin · Default'])
+  history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.deepEqual([history.agent, history.sessionId], ['devin', null])
+
+  await assert.rejects(
+    mounted.request('chat.send', { repo: REPO, number: 7, text: 'x', agent: { agent: 'gemini' } as never }),
+    hasCode('invalid_params')
+  )
+  await mounted.deactivate()
+})
+
+test('chat.send with an agent that is not installed fails before starting anything', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes()], { host: workspaceHost(), missing: ['agy'] })
+  const mounted = await w.mount()
+  await assert.rejects(mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola', agent: { agent: 'agy', model: null, effort: null } }))
+  assert.equal(w.spawner.children.length, 0)
+  assert.deepEqual((await mounted.request('chat.history', { repo: REPO, number: 7 })).messages, [])
+  await mounted.deactivate()
+})
+
+test('antigravity gets its prompt as a stream-json line and the effort folded into the model id', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^agy models$/, 'gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\n']], {
+    host: workspaceHost(),
+    script: (_child, emit, close) => {
+      emit('{"event":"init","conversation_id":"c-7","init":{"model":"gemini-4-neon-high"}}')
+      emit('{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hola."}}')
+      emit('{"event":"result","result":{"conversation_id":"c-7","status":"SUCCESS","response":"Hola."}}')
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  const sent = await mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola', agent: { agent: 'agy', model: 'gemini-4-neon', effort: 'high' } })
+  assert.equal(sent.by.label, 'Antigravity · Gemini 4 Neon (high)')
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  const child = w.spawner.children[0]
+  assert.deepEqual(child.args.slice(0, 6), ['--output-format', 'stream-json', '--input-format', 'stream-json', '--model', 'gemini-4-neon-high'])
+  assert.deepEqual(child.args.slice(-2), ['-p', ''])
+  const line = JSON.parse(child.input) as { event: string; message: { role: string; content: string } }
+  assert.equal(line.event, 'user')
+  assert.ok(line.message.content.startsWith('You are a code-review assistant'))
+  const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.deepEqual([history.agent, history.sessionId], ['agy', 'c-7'])
+  await mounted.deactivate()
+})
