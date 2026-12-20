@@ -1,11 +1,11 @@
 // The sidebar panel: repo picker (follows the focused workspace), filters, search and the PR list.
 // A click opens the PR in a main editor tab (custom editor) or, failing that, right here.
 import type { PrSummary, RepoContext, RepoOption } from '../protocol.ts'
-import { findPrRef, parseRepoSlug, repoSlug, type RepoRef } from '../shared/keys.ts'
+import { findPrRef, parseRepoSlug, repoSlug, type PrRefMatch, type RepoRef } from '../shared/keys.ts'
 import { errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
-import { linkPlaceholders, linkState, pickPlaceholder, searchPlaceholders } from './openBar.ts'
+import { linkPlaceholders, linkState, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openBar.ts'
 import { checksBadge, PrView, reviewBadge } from './prView.ts'
 
 type Filter = 'open' | 'draft' | 'closed'
@@ -146,7 +146,29 @@ export class PanelApp {
     this.showInline(repo, number)
   }
 
-  /** The clipboard button: the worker reads the clipboard and answers only the PR link in it. */
+  /** Several pasted links: a Batch Hub tab, or a tab each (the `multiPrBehavior` setting). When
+   *  no tab can open, the first PR shows here. */
+  private async openMany(refs: PrRefMatch[]): Promise<void> {
+    this.search = ''
+    this.linkText = ''
+    this.renderHead()
+    try {
+      const out = await request('batch.open', { prs: refs.map((r) => ({ repo: repoSlug(r.ref), number: r.number })) }, { timeoutMs: 120_000 })
+      if (out.opened) {
+        if (out.skipped) toast(t('batch.tabsCapped', { count: out.count, skipped: out.skipped }), 'info')
+        return
+      }
+      toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
+    } catch (error) {
+      toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
+    }
+    const [first] = refs
+    this.setRepo(repoSlug(first.ref), false)
+    this.activeNumber = first.number
+    this.showInline(repoSlug(first.ref), first.number)
+  }
+
+  /** The clipboard button: the worker reads the clipboard and answers only the PR links in it. */
   private async openFromClipboard(): Promise<void> {
     if (this.clipBusy) return
     // Whichever clipboard button is on screen (the head may re-render meanwhile) shows the state.
@@ -159,9 +181,14 @@ export class PanelApp {
     }
     showBusy(true)
     let found: { ref: RepoRef; number: number } | null = null
+    let many: PrRefMatch[] = []
     try {
       const out = await request('clipboard.prRef', undefined, { timeoutMs: 15_000 })
       const ref = out.pr ? parseRepoSlug(out.pr.repo) : null
+      many = (out.prs ?? []).flatMap((p) => {
+        const r = parseRepoSlug(p.repo)
+        return r ? [{ ref: r, number: p.number }] : []
+      })
       if (out.pr && ref) found = { ref, number: out.pr.number }
       else toast(out.reason ?? t('open.noClipboardLink'), 'error')
     } catch (error) {
@@ -169,7 +196,8 @@ export class PanelApp {
     } finally {
       showBusy(false)
     }
-    if (found) await this.openLink(found.ref, found.number)
+    if (many.length > 1) await this.openMany(many)
+    else if (found) await this.openLink(found.ref, found.number)
   }
 
   /** Re-rendering replaces the inputs: put the caret back where the user was typing. */
@@ -351,14 +379,22 @@ export class PanelApp {
     ) as HTMLButtonElement
     const sync = () => {
       const state = linkState(this.linkText)
-      openBtn.disabled = state.kind !== 'pr'
-      openBtn.title = state.kind === 'pr' ? t('open.buttonTitle', { label: state.label }) : t('open.buttonHint')
+      openBtn.disabled = state.kind !== 'pr' && state.kind !== 'many'
+      openBtn.textContent = state.kind === 'many' ? t('open.buttonMany', { n: state.refs.length }) : t('open.button')
+      openBtn.title =
+        state.kind === 'pr'
+          ? t('open.buttonTitle', { label: state.label })
+          : state.kind === 'many'
+            ? t('open.buttonManyTitle', { list: state.labels.slice(0, 8).join(', ') + (state.labels.length > 8 ? '…' : '') })
+            : t('open.buttonHint')
     }
     const submit = () => {
       const state = linkState(this.linkText)
       if (state.kind === 'pr') void this.openLink(state.ref, state.number)
+      else if (state.kind === 'many') void this.openMany(state.refs)
       else if (state.kind === 'invalid') toast(t('open.invalid'), 'error')
     }
+    pasteAsOneLine(input)
     input.addEventListener('input', () => {
       this.linkText = input.value
       sync()

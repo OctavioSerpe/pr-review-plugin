@@ -190,6 +190,7 @@ test('files group into implementation, tests and docs', () => {
 test('@ mentions find the query before the caret and match changed files', () => {
   assert.deepEqual(mentionAt('mirá @Brand', 11), { start: 5, query: 'Brand' })
   assert.deepEqual(mentionAt('@', 1), { start: 0, query: '' })
+  assert.deepEqual(mentionAt('compare @acme/web#3', 19), { start: 8, query: 'acme/web#3' })
   assert.equal(mentionAt('mail a@b.c', 10), null)
   assert.equal(mentionAt('@done and more', 14), null)
   const files = [{ path: 'apps/web/BrandProfilePage.tsx' }, { path: 'apps/web/brand/api.ts' }, { path: 'src/other.ts' }, { path: 'docs/branding.md' }]

@@ -1,10 +1,10 @@
 // The agent chat beside a PR. Text streams in as `chat.delta` posts from the worker; a status
 // heartbeat fills any gap (and keeps the worker alive) while a reply runs. Context travels as
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
-import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, ChatAttachment, ChatMessage } from '../protocol.ts'
+import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage } from '../protocol.ts'
 import { attachmentLabel, attachmentShortLabel } from '../shared/attach.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
-import { chatKey } from '../shared/keys.ts'
+import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
 import { copyText, errorText, request, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
@@ -12,10 +12,27 @@ import { renderMarkdown } from './markdown.ts'
 import { matchFiles, mentionAt } from './review.ts'
 
 export interface ChatFile {
+  /** A file path, or `owner/repo#12` for a PR of a group (status `pr`). */
   path: string
   status: string
   additions: number
   deletions: number
+  /** A PR's title, shown beside it in the @ menu. */
+  title?: string
+}
+
+/** A PR attachment of the group chat (`owner/repo#12`), not a file. */
+export function isPrMention(path: string): boolean {
+  return /^[^\s#]+\/[^\s#/]+#\d+$/.test(path)
+}
+
+function attachIcon(path: string, size?: number): Element {
+  return isPrMention(path) ? icon('pr', size ?? 16, 'c-green') : fileIcon(path, size)
+}
+
+export interface QuickPrompt {
+  label: string
+  prompt: string
 }
 
 export interface ChatHost {
@@ -23,14 +40,20 @@ export interface ChatHost {
   number: number
   /** The PR's changed files (for `@` tagging). */
   files(): ChatFile[]
-  useAsComment(text: string): void
+  /** Offers "Use as comment" under answers (a single PR only). */
+  useAsComment?: (text: string) => void
   /** Starts a full agent in the PR's workspace; answers once it started (or failed). */
   launchAgent(instructions: string, agent: AgentChoice | null): Promise<boolean>
   agentWorkspace(): Promise<AgentWorkspace | null>
   close?: () => void
+  /** A group of PRs (the Batch Hub) instead of one: its own history, prompts and @ PRs. */
+  batch?: { id: string; prs(): BatchPr[] }
+  quickPrompts?: () => QuickPrompt[]
+  emptyTitle?: () => string
+  emptyBody?: () => string
 }
 
-function quickPrompts(): { label: string; prompt: string }[] {
+function quickPrompts(): QuickPrompt[] {
   return [
     { label: t('chat.quickSummary'), prompt: t('chat.quickSummaryPrompt') },
     { label: t('chat.quickBugs'), prompt: t('chat.quickBugsPrompt') },
@@ -84,13 +107,13 @@ export class ChatView {
 
   constructor(host: ChatHost) {
     this.host = host
-    this.key = chatKey(host.repo, host.number)
+    this.key = host.batch ? batchChatKey(host.batch.id) : chatKey(host.repo, host.number)
     this.head = h('div', { class: 'chat-head' })
     this.list = h('div', { class: 'chat-list', 'aria-live': 'polite' })
     this.input = h('textarea', {
       class: 'chat-textarea',
       rows: 1,
-      placeholder: t('chat.placeholder'),
+      placeholder: host.batch ? t('batch.placeholder') : t('chat.placeholder'),
       'aria-label': t('chat.inputAria')
     }) as HTMLTextAreaElement
     autosize(this.input, 220)
@@ -149,7 +172,7 @@ export class ChatView {
   async init(): Promise<void> {
     void this.bar.init()
     try {
-      const history = await request('chat.history', { repo: this.host.repo, number: this.host.number })
+      const history = await this.fetchHistory()
       this.messages = history.messages
       this.loaded = true
       if (history.runningRunId && !this.run) {
@@ -344,7 +367,7 @@ export class ChatView {
         'div',
         { class: 'msg user' },
         m.context
-          ? h('div', { class: 'msg-ctx' }, m.context.split(' · ').map((c) => h('span', { class: 'ctx-chip static', title: c }, fileIcon(c.replace(/:\d+(-\d+)?$/, ''), 13), c.split('/').pop())))
+          ? h('div', { class: 'msg-ctx' }, m.context.split(' · ').map((c) => h('span', { class: 'ctx-chip static', title: c }, attachIcon(c.replace(/:\d+(-\d+)?$/, ''), 13), c.split('/').pop())))
           : null,
         h('div', { class: 'bubble' }, m.text)
       )
@@ -361,11 +384,11 @@ export class ChatView {
         m.status === 'cancelled' ? h('span', { class: 'xs muted' }, t('chat.cancelled')) : null,
         h('span', { class: 'xs muted msg-time', title: new Date(m.ts).toLocaleString(dateLocale()) }, relTime(m.ts)),
         h('span', { class: 'grow' }),
-        failed
+        failed || !this.host.useAsComment
           ? null
           : h(
               'button',
-              { class: 'btn btn-xs btn-ghost', title: t('chat.useAsCommentTitle'), onClick: () => this.host.useAsComment(m.text) },
+              { class: 'btn btn-xs btn-ghost', title: t('chat.useAsCommentTitle'), onClick: () => this.host.useAsComment?.(m.text) },
               icon('comment', 11),
               h('span', { class: 'btn-label' }, t('chat.useAsComment'))
             ),
@@ -397,9 +420,9 @@ export class ChatView {
           'div',
           { class: 'chat-empty' },
           h('div', { class: 'agent-mark lg' }, icon('agent', 18)),
-          h('div', { class: 'chat-empty-title' }, t('chat.emptyTitle')),
-          h('div', { class: 'small muted' }, t('chat.emptyBody')),
-          h('div', { class: 'chips', style: 'justify-content:center;margin-top:14px' }, quickPrompts().map((q) => this.chip(q.label, q.prompt))),
+          h('div', { class: 'chat-empty-title' }, this.host.emptyTitle?.() ?? t('chat.emptyTitle')),
+          h('div', { class: 'small muted' }, this.host.emptyBody?.() ?? t('chat.emptyBody')),
+          h('div', { class: 'chips', style: 'justify-content:center;margin-top:14px' }, this.prompts().map((q) => this.chip(q.label, q.prompt))),
           h(
             'div',
             { class: 'xs muted', style: 'margin-top:14px' },
@@ -468,7 +491,7 @@ export class ChatView {
         h(
           'span',
           { class: `ctx-chip${a.kind === 'lines' ? ' lines' : ''}`, title: a.kind === 'lines' && a.code ? `${attachmentLabel(a)}\n\n${a.code.slice(0, 600)}` : attachmentLabel(a) },
-          fileIcon(a.path, 14),
+          attachIcon(a.path, 14),
           h('span', { class: 'ellipsis' }, attachmentShortLabel(a)),
           h(
             'button',
@@ -499,7 +522,7 @@ export class ChatView {
         : h('button', { class: 'btn btn-sm btn-primary send-btn', title: t('chat.sendTitle'), 'aria-label': t('chat.send'), onClick: () => void this.send() }, icon('arrow-up', 14))
     )
     this.bar.setDisabled(running)
-    replace(this.quickRow, this.messages.length > 0 && !running ? quickPrompts().map((q) => this.chip(q.label, q.prompt)) : null)
+    replace(this.quickRow, this.messages.length > 0 && !running ? this.prompts().map((q) => this.chip(q.label, q.prompt)) : null)
     this.quickRow.hidden = !(this.messages.length > 0 && !running)
     this.renderChips()
   }
@@ -525,7 +548,10 @@ export class ChatView {
     }
     const files = this.host.files()
     this.mention = m
-    this.matches = matchFiles(files, m.query, 8)
+    // A group's PRs keep the group's order; files rank by how well their name matches.
+    this.matches = this.host.batch
+      ? files.filter((f) => !m.query || `${f.path} ${f.title ?? ''}`.toLowerCase().includes(m.query.toLowerCase())).slice(0, 12)
+      : matchFiles(files, m.query, 8)
     if (this.active >= this.matches.length) this.active = 0
     this.renderMenu(files.length === 0)
   }
@@ -535,9 +561,9 @@ export class ChatView {
     const q = this.mention.query
     replace(
       this.menu,
-      h('div', { class: 'mention-head' }, icon('at', 11), q ? t('chat.mentionMatching', { q }) : t('chat.mentionAll')),
+      h('div', { class: 'mention-head' }, icon('at', 11), q ? t(this.host.batch ? 'batch.mentionMatching' : 'chat.mentionMatching', { q }) : this.host.batch ? t('batch.mentionAll') : t('chat.mentionAll')),
       this.matches.length === 0
-        ? h('div', { class: 'mention-empty' }, noFiles ? t('chat.filesNotLoaded') : t('chat.noFileMatch'))
+        ? h('div', { class: 'mention-empty' }, this.host.batch ? t('batch.noPrMatch') : noFiles ? t('chat.filesNotLoaded') : t('chat.noFileMatch'))
         : this.matches.map((f, i) => {
             const parts = f.path.split('/')
             const base = parts.pop()
@@ -554,9 +580,9 @@ export class ChatView {
                 },
                 onClick: () => this.pick(f)
               },
-              fileIcon(f.path),
+              attachIcon(f.path),
               h('span', { class: 'mention-name' }, base),
-              h('span', { class: 'mention-dir ellipsis' }, parts.join('/')),
+              h('span', { class: 'mention-dir ellipsis' }, f.title ?? parts.join('/')),
               h('span', { class: 'stat' }, f.additions ? h('span', { class: 'c-add' }, `+${f.additions}`) : null, f.deletions ? h('span', { class: 'c-del' }, `−${f.deletions}`) : null)
             )
           })
@@ -681,17 +707,11 @@ export class ChatView {
     this.renderFoot()
     this.renderHead()
     try {
-      const out = await request(
-        'chat.send',
-        {
-          repo: this.host.repo,
-          number: this.host.number,
-          text,
-          ...(attachments.length > 0 ? { attachments } : {}),
-          ...(agent ? { agent } : {})
-        },
-        { timeoutMs: 120_000 }
-      )
+      const extra = { ...(attachments.length > 0 ? { attachments } : {}), ...(agent ? { agent } : {}) }
+      const batch = this.host.batch
+      const out = batch
+        ? await request('batch.chatSend', { id: batch.id, prs: batch.prs(), text, ...extra }, { timeoutMs: 180_000 })
+        : await request('chat.send', { repo: this.host.repo, number: this.host.number, text, ...extra }, { timeoutMs: 120_000 })
       const idx = this.messages.indexOf(optimistic)
       if (idx >= 0) this.messages[idx] = out.message
       if (this.run && !this.run.runId) {
@@ -714,6 +734,15 @@ export class ChatView {
     }
   }
 
+  private fetchHistory(): Promise<ChatHistory & { runningRunId: string | null }> {
+    const batch = this.host.batch
+    return batch ? request('batch.chatHistory', { id: batch.id }) : request('chat.history', { repo: this.host.repo, number: this.host.number })
+  }
+
+  private prompts(): QuickPrompt[] {
+    return this.host.quickPrompts ? this.host.quickPrompts() : quickPrompts()
+  }
+
   private async cancel(): Promise<void> {
     if (!this.run?.runId) return
     try {
@@ -725,7 +754,9 @@ export class ChatView {
 
   private async clear(): Promise<void> {
     try {
-      await request('chat.clear', { repo: this.host.repo, number: this.host.number })
+      const batch = this.host.batch
+      if (batch) await request('batch.chatClear', { id: batch.id })
+      else await request('chat.clear', { repo: this.host.repo, number: this.host.number })
       this.messages = []
       this.run = null
       this.stopHeartbeat()
@@ -793,7 +824,7 @@ export class ChatView {
       }
       if (!status.running) {
         // The done post never arrived: read the saved conversation.
-        const history = await request('chat.history', { repo: this.host.repo, number: this.host.number })
+        const history = await this.fetchHistory()
         if (this.run !== run) return
         this.messages = history.messages
         this.finishRun(null)

@@ -2,7 +2,7 @@
 // lives in `.orca-pr-review/` of the workspace, which is added to `.git/info/exclude`.
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { POINTER_DIR, pointerFileName, repoSlug, type PointerFile, type RepoRef } from '../shared/keys.ts'
+import { batchFileName, POINTER_DIR, pointerFileName, repoSlug, type BatchPointerFile, type BatchPr, type PointerFile, type RepoRef } from '../shared/keys.ts'
 import type { Runner } from './exec.ts'
 
 export const EXCLUDE_LINE = `${POINTER_DIR}/`
@@ -70,6 +70,30 @@ export async function writePointer(options: {
   // An unchanged file is left alone so an open editor tab is not told it changed.
   const same = existing !== null && existing.replace(/"title":.*\n/, '') === content.replace(/"title":.*\n/, '')
   if (!same) await writeFile(absPath, content, 'utf8')
+  if (options.git) await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
+  return { absPath, relPath: `${POINTER_DIR}/${name}` }
+}
+
+export function batchPointerContent(id: string, prs: BatchPr[], title?: string): string {
+  const pointer: BatchPointerFile = { version: 1, kind: 'batch', id, ...(title ? { title } : {}), prs }
+  return `${JSON.stringify(pointer, null, 2)}\n`
+}
+
+/** Writes a group's pointer file (`.orca-pr-review/batch-<id>.pr-review.json`), the Batch Hub. */
+export async function writeBatchPointer(options: {
+  run: Runner
+  git: string | null
+  workspacePath: string
+  id: string
+  prs: BatchPr[]
+  title?: string
+}): Promise<{ absPath: string; relPath: string }> {
+  const dir = path.join(options.workspacePath, POINTER_DIR)
+  const name = batchFileName(options.id)
+  const absPath = path.join(dir, name)
+  const content = batchPointerContent(options.id, options.prs, options.title)
+  await mkdir(dir, { recursive: true })
+  if ((await readText(absPath)) !== content) await writeFile(absPath, content, 'utf8')
   if (options.git) await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
   return { absPath, relPath: `${POINTER_DIR}/${name}` }
 }

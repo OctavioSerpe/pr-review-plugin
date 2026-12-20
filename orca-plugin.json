@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.3.2",
-  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, and quick actions to open a copied PR link or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
+  "version": "0.4.0",
+  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, a Multi-PR Batch Hub with one agent chat for several pasted PR links, and quick actions to open copied PR links or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
     "url": "https://github.com/OctavioSerpe"
@@ -170,6 +170,36 @@
           "OpenCode",
           "Cursor",
           "Copilot"
+        ]
+      },
+      {
+        "key": "openLocation",
+        "title": "Where to open PR tabs",
+        "description": "Stay in your current Orca workspace or jump to the PR's matching repository workspace.",
+        "type": "string",
+        "default": "current",
+        "enum": [
+          "current",
+          "repo"
+        ],
+        "enumLabels": [
+          "Current workspace (stay where I am)",
+          "Matching repository workspace"
+        ]
+      },
+      {
+        "key": "multiPrBehavior",
+        "title": "When opening multiple PRs",
+        "description": "Open the Multi-PR Batch Hub first or open every PR directly in its own tab.",
+        "type": "string",
+        "default": "hub",
+        "enum": [
+          "hub",
+          "tabs"
+        ],
+        "enumLabels": [
+          "Open Batch Hub (recommended)",
+          "Open all as separate tabs"
         ]
       }
     ]

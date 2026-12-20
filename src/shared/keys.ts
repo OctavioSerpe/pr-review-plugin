@@ -103,6 +103,49 @@ export function findPrRef(text: string): { ref: RepoRef; number: number } | null
   return null
 }
 
+/** How much text `extractPrRefs` reads (a long Slack thread fits). */
+const EXTRACT_MAX_CHARS = 200_000
+/** Most PRs one paste can name; a group (Batch Hub) holds at most this many. */
+export const MAX_BATCH_PRS = 50
+
+export interface PrRefMatch {
+  ref: RepoRef
+  number: number
+}
+
+function refKey(ref: RepoRef, number: number): string {
+  return `${ref.host}/${ref.owner}/${ref.repo}#${number}`.toLowerCase()
+}
+
+/** Every GitHub PR link and `owner/repo#123` in `text` (a multiline Slack message, a list of
+ *  links...), in the order they appear, without exact repeats. At most `MAX_BATCH_PRS`. */
+export function extractPrRefs(text: string): PrRefMatch[] {
+  if (typeof text !== 'string' || !text) return []
+  const value = text.slice(0, EXTRACT_MAX_CHARS)
+  const hits: { at: number; ref: RepoRef; number: number }[] = []
+  for (const m of value.matchAll(PR_LINK_RE)) {
+    const ref = parseRepoSlug(`${m[1]}/${m[2]}/${m[3]}`)
+    const number = prNumber(m[4])
+    if (ref && number) hits.push({ at: m.index ?? 0, ref, number })
+  }
+  for (const m of value.matchAll(PR_SHORT_RE)) {
+    const ref = parseRepoSlug(`${m[1]}/${m[2]}`)
+    const number = prNumber(m[3])
+    if (ref && number) hits.push({ at: m.index ?? 0, ref, number })
+  }
+  hits.sort((a, b) => a.at - b.at)
+  const seen = new Set<string>()
+  const out: PrRefMatch[] = []
+  for (const hit of hits) {
+    const key = refKey(hit.ref, hit.number)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ ref: hit.ref, number: hit.number })
+    if (out.length >= MAX_BATCH_PRS) break
+  }
+  return out
+}
+
 /** `owner/repo` on github.com, `host/owner/repo` elsewhere: what `gh --repo` takes. */
 export function repoSlug(ref: RepoRef): string {
   return ref.host === DEFAULT_HOST ? `${ref.owner}/${ref.repo}` : `${ref.host}/${ref.owner}/${ref.repo}`
@@ -160,8 +203,20 @@ export interface PointerFile {
 }
 
 export function parsePointer(text: string): PointerFile | null {
+  return singlePointer(safeJson(text))
+}
+
+function safeJson(text: string): unknown {
   try {
-    const value = JSON.parse(text) as Partial<PointerFile>
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function singlePointer(raw: unknown): PointerFile | null {
+  try {
+    const value = raw as Partial<PointerFile> | null
     if (
       value &&
       value.kind === 'orca-pr-review' &&
@@ -184,4 +239,119 @@ export function parsePointer(text: string): PointerFile | null {
     // fall through
   }
   return null
+}
+
+// ------------------------------------------------------------------ PR groups (Batch Hub)
+
+/** One PR of a group, as a batch pointer file stores it. `host` only for GitHub Enterprise. */
+export interface BatchPr {
+  owner: string
+  repo: string
+  number: number
+  host?: string
+}
+
+/** A group of PRs opened together (several links pasted at once): the Batch Hub. */
+export interface BatchPointerFile {
+  version: 1
+  kind: 'batch'
+  id: string
+  title?: string
+  prs: BatchPr[]
+}
+
+const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+export function batchPrOf(ref: RepoRef, number: number): BatchPr {
+  return {
+    owner: ref.owner,
+    repo: ref.repo,
+    number,
+    ...(ref.host !== DEFAULT_HOST ? { host: ref.host } : {})
+  }
+}
+
+export function batchPrRef(pr: BatchPr): RepoRef {
+  return { host: pr.host ?? DEFAULT_HOST, owner: pr.owner, repo: pr.repo }
+}
+
+/** `owner/repo` (or `host/owner/repo`) of a group's PR. */
+export function batchPrSlug(pr: BatchPr): string {
+  return repoSlug(batchPrRef(pr))
+}
+
+/** A group's PRs, keeping only valid ones, without repeats, at most `MAX_BATCH_PRS`. */
+export function cleanBatchPrs(value: unknown): BatchPr[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: BatchPr[] = []
+  for (const raw of value as Partial<BatchPr>[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const host = typeof raw.host === 'string' && raw.host ? raw.host.toLowerCase() : DEFAULT_HOST
+    if (typeof raw.owner !== 'string' || typeof raw.repo !== 'string') continue
+    if (!valid(raw.owner, raw.repo, host)) continue
+    const number = typeof raw.number === 'number' && Number.isInteger(raw.number) ? prNumber(String(raw.number)) : null
+    if (!number) continue
+    const ref: RepoRef = { host, owner: raw.owner, repo: raw.repo }
+    const key = refKey(ref, number)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(batchPrOf(ref, number))
+    if (out.length >= MAX_BATCH_PRS) break
+  }
+  return out
+}
+
+function batchPointer(raw: unknown): BatchPointerFile | null {
+  if (!raw || typeof raw !== 'object') return null
+  const v = raw as Partial<BatchPointerFile>
+  if (v.kind !== 'batch' || typeof v.id !== 'string' || !BATCH_ID_RE.test(v.id)) return null
+  const prs = cleanBatchPrs(v.prs)
+  return {
+    version: 1,
+    kind: 'batch',
+    id: v.id,
+    ...(typeof v.title === 'string' && v.title.trim() ? { title: v.title.trim().slice(0, 200) } : {}),
+    prs
+  }
+}
+
+/** Either kind of `.pr-review.json`: one PR (every file written before 0.4.0) or a group. */
+export type AnyPointer = ({ type: 'pr' } & PointerFile) | ({ type: 'batch' } & BatchPointerFile)
+
+export function parseAnyPointer(text: string): AnyPointer | null {
+  const raw = safeJson(text)
+  const single = singlePointer(raw)
+  if (single) return { type: 'pr', ...single }
+  const batch = batchPointer(raw)
+  return batch ? { type: 'batch', ...batch } : null
+}
+
+/** A short stable id for a group: the same PRs, in the same order, get the same id. */
+export function batchIdFor(prs: BatchPr[]): string {
+  // FNV-1a, twice with different seeds, as 2 x 32 bits of hex: pure and the same in every runtime.
+  const text = prs.map((p) => `${p.host ?? DEFAULT_HOST}/${p.owner}/${p.repo}#${p.number}`.toLowerCase()).join(',')
+  const hash = (seed: number) => {
+    let h = seed >>> 0
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i)
+      h = Math.imul(h, 0x01000193) >>> 0
+    }
+    return h.toString(16).padStart(8, '0')
+  }
+  return `b${hash(0x811c9dc5)}${hash(0x9747b28c)}`
+}
+
+export function batchFileName(id: string): string {
+  return `batch-${safeSegment(id)}${POINTER_SUFFIX}`
+}
+
+/** Storage key of a group's current PR list and title (edits in the hub). */
+export function batchKey(id: string): string {
+  return `batch:${id}`
+}
+
+/** Storage key of a group's agent chat. */
+export function batchChatKey(id: string): string {
+  return `chat:batch:${id}`
 }

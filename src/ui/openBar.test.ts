@@ -24,6 +24,17 @@ test('the open bar enables "Abrir" only for a PR link or owner/repo#123', () => 
   }
 })
 
+test('the open bar reads several links (a pasted Slack message) as "Open N PRs"', () => {
+  const state = linkState('review pls https://github.com/octo/demo/pull/7 and acme/web#3, also https://github.com/octo/demo/pull/7/files')
+  assert.equal(state.kind, 'many')
+  if (state.kind === 'many') {
+    assert.deepEqual(state.labels, ['octo/demo#7', 'acme/web#3'])
+    assert.deepEqual(state.refs.map((r) => r.number), [7, 3])
+  }
+  // One distinct PR, even written twice, is a single "Open".
+  assert.equal(linkState('octo/demo#7 https://github.com/octo/demo/pull/7').kind, 'pr')
+})
+
 test('placeholders shrink to the longest one that fits, never past the shortest', () => {
   const perChar = (text: string) => text.length * 7
   setLang('es')

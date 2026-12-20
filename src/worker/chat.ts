@@ -18,6 +18,7 @@ import type {
 import { AGENTS, agentStampLabel, isAgentId, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
 import type { Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
+import { buildBatchPrompt } from './batch.ts'
 
 export { activityLabel, createStreamParser, type StreamEvent } from './streams.ts'
 
@@ -271,6 +272,16 @@ export interface ChatContext {
   /** Local checkout to run in, or null. */
   cwd: string | null
   fallbackCwd: string
+  /** A group of PRs (the Batch Hub) instead of one: its own prompt and context. */
+  batch?: {
+    system: string
+    /** Every PR of the group, trimmed (see batch.ts). */
+    context: string
+    /** Changes when the group's PRs or their commits change, so the context is sent again. */
+    contextId: string
+    /** Full diffs of the PRs mentioned with @. */
+    mentions: string
+  }
 }
 
 export interface ChatDeps {
@@ -490,21 +501,31 @@ export class ChatManager {
     this.runs.set(run.runId, run)
     this.byKey.set(key, run.runId)
 
-    const headOid = context.pr?.headRefOid ?? null
-    const system = systemPrompt(context.slug, context.number, Boolean(context.cwd))
+    const batch = context.batch
+    const headOid = batch ? batch.contextId : (context.pr?.headRefOid ?? null)
+    const system = batch ? batch.system : systemPrompt(context.slug, context.number, Boolean(context.cwd))
     const attempt = (opts: { resume: string | null; partial: boolean; retries: number }) => {
       const includeContext = !opts.resume || (headOid !== null && history.contextHeadOid !== headOid)
-      const prompt = buildPrompt({
-        slug: context.slug,
-        pr: context.pr,
-        files: context.files,
-        question,
-        attachments,
-        fileTexts: context.fileTexts,
-        includeContext,
-        updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
-        recap: opts.resume ? undefined : conversationRecap(earlier)
-      })
+      const prompt = batch
+        ? buildBatchPrompt({
+            context: batch.context,
+            question,
+            includeContext,
+            updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
+            mentions: batch.mentions,
+            recap: opts.resume ? undefined : conversationRecap(earlier)
+          })
+        : buildPrompt({
+            slug: context.slug,
+            pr: context.pr,
+            files: context.files,
+            question,
+            attachments,
+            fileTexts: context.fileTexts,
+            includeContext,
+            updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
+            recap: opts.resume ? undefined : conversationRecap(earlier)
+          })
       const plan = planTurn(agent, {
         prompt,
         system,

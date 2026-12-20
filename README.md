@@ -18,6 +18,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
 - **Squash, merge or rebase** with an editable commit message.
 - **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context.
+- **Multi-PR Batch Hub:** paste several PR links at once (a Slack message, a list) and review them in one tab, with counters, filters and one agent chat for the whole group.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
 - **Dark, Light and Auto** themes, and an **English & Spanish** UI.
 
@@ -35,13 +36,34 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 - **Copied link to PR tab.** Copy a GitHub PR link from anywhere, such as an agent chat, Slack or the browser. Then press `Cmd+Option+Shift+P` (`Ctrl+Alt+Shift+P` on Windows and Linux), or run **PR Review: Open PR from clipboard** from `Cmd+K`.
   - It reads `.../pull/123` links, including `/files`, `#discussion_r…` and `#issuecomment-…`, and `owner/repo#123`, even with other text around them.
-  - The PR opens in a full PR Review tab. If Orca has a workspace for that repository, the tab opens there, so the agent chat runs in its folder. If not, it opens in the active workspace.
+  - The PR opens in a full PR Review tab, in the active workspace by default. The **Where to open PR tabs** setting can send it to a workspace of the PR's repository instead (see [Settings](#settings)).
+  - Wherever the tab is, the agent chat and Go to Definition use a local checkout of the PR's repository when Orca has one.
+  - With **several** PR links on the clipboard, they open together in a [Batch Hub](#multi-pr-batch-hub--global-agent-chat), or in a tab each.
 - **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
   - The color follows its checks: green when they pass, red when one fails, and yellow while they run or for a draft.
   - Hover over it for the PR title and checks. Click it, or press `Cmd+Option+Shift+R` (`Ctrl+Alt+Shift+R`), to open the PR in PR Review.
-- **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Open**, and the PR opens in a tab. The clipboard button next to it opens the PR link you copied in one click.
+- **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Open**, and the PR opens in a tab. Paste several (even a whole multiline Slack message) and the button reads **Open N PRs**. The clipboard button next to it opens the PR links you copied in one click.
 - **Filter the list.** The search box below the bar filters the list by title, author or `#number`. In a narrow panel it moves to its own line.
 - Orca already uses `Cmd+Option+P` (collapse all projects) and `Cmd+Option+R` (rename workspace), so these shortcuts add Shift.
+
+## Multi-PR Batch Hub & Global Agent Chat
+
+![Batch Hub: six PRs from four repositories with state, checks, review and size, one row that failed to load, and the group agent chat suggesting a merge order](assets/screenshot-batch-hub.png)
+
+Copy a message with several PR links, for example a Slack thread asking for reviews, and press `Cmd+Option+Shift+P`, or paste it into the panel's open bar. PR Review finds every GitHub PR link and `owner/repo#123` in the text, keeps their order and drops repeats. One PR opens directly, as always. Two or more open a **Batch Hub**: one tab for the whole group.
+
+- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
+- **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
+- **Rows:** repository badge, `#number`, title, author, state (Open, Draft, Merged or Closed), checks, review decision and `+additions −deletions`. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
+- **Click a row** to open the full PR view in the same tab. **← All PRs (N)** takes you back to the hub.
+- **Row buttons:** open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
+- **Add PR URL…** adds more PRs (one link or several). The hub remembers its PRs and title.
+- **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
+
+**Global agent chat.** The agent beside the hub sees the whole group: each PR's repository, number, title, description, changed files and a trimmed diff summary, kept within a size budget. It uses the same agent, model and effort picker as a PR chat. The group's history is saved separately from each PR's own chat.
+
+- Quick prompts: **Summarize all PRs**, **Check cross-repo consistency** and **Suggest merge order**.
+- Type `@` to pick any PR of the group (`repo#number`). That PR's full diff goes with your next message, as a chip.
 
 ## Linear-Style Split & Unified Diffs
 
@@ -98,6 +120,18 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - Follows Orca's theme by default.
 - A toggle in the PR tab and the panel forces Light or Dark. The panel and every PR tab share the choice.
 
+## Settings
+
+PR Review's settings are in Orca's plugin settings.
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| **Where to open PR tabs** (`openLocation`) | **Current workspace (stay where I am)** (default), Matching repository workspace | Where a copied or pasted PR link opens its tab. *Current* keeps you in the active workspace; the PR repo's workspace, or the first local one, is used only when no workspace is active. *Matching repository* jumps to a workspace of the PR's repository when Orca has one. Either way, the agent chat and Go to Definition use a local checkout of the PR's repository. |
+| **When opening multiple PRs** (`multiPrBehavior`) | **Open Batch Hub (recommended)** (default), Open all as separate tabs | What several links at once do: open a Batch Hub, or a tab per PR (at most 10). |
+| **Path to gh** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
+| **Chat model** | a model alias | The Claude model when the picker is on Default. |
+| **Agent for "Launch agent in workspace"** | Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot | The agent Orca starts when you want code changed. |
+
 ## Requirements
 
 - [Orca](https://www.onorca.dev) 1.4.300 or later.
@@ -116,11 +150,11 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘ + ⌥ + ⇧ + P (Ctrl + Alt + Shift + P) | Open the PR link on the clipboard in PR Review, from anywhere in Orca |
+| ⌘ + ⌥ + ⇧ + P (Ctrl + Alt + Shift + P) | Open the PR link on the clipboard in PR Review, from anywhere in Orca (several links: a Batch Hub) |
 | ⌘ + ⌥ + ⇧ + R (Ctrl + Alt + Shift + R) | Open the PR of the active workspace's branch |
-| ⌘/Ctrl + J | Open or close the agent chat in a PR tab |
+| ⌘/Ctrl + J | Open or close the agent chat in a PR tab or a Batch Hub |
 | ⌘/Ctrl + . | Open the agent / model / effort picker from the chat input |
-| `@` in the chat input | Attach a PR file |
+| `@` in the chat input | Attach a PR file (in a Batch Hub: a PR of the group, with its full diff) |
 | ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
 | Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
 | ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
@@ -133,7 +167,8 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 - Go to Definition reads your local checkout with `rg` (or a built-in search) and stays inside the workspace folder.
 - The plugin reads the clipboard only when you run **Open PR from clipboard**. It uses `pbpaste` on macOS, `wl-paste`, `xclip` or `xsel` on Linux, and `Get-Clipboard` on Windows, with no shell.
 - Each chat message is one headless, read-only turn of the agent CLI on your machine (for example, Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit` and Codex with `-s read-only`).
-- Chat history, pending comments, reviewed files and preferences stay in the plugin's own Orca storage.
+- A Batch Hub loads its PRs at most 4 at a time with `gh pr view`. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
+- PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working.
 
 ## License
 

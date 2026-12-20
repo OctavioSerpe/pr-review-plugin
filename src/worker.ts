@@ -3,10 +3,27 @@
 // with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentChoice, AgentId, ChatAttachment, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
+import type { AgentChoice, AgentId, ChatAttachment, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
 import { parseDiff } from './shared/diff.ts'
 import { intlLocale, lang, resolveLang, setLang, t, workerLocale, type MessageKey } from './shared/i18n.ts'
-import { chatKey, findPrRef, parseRepoSlug, prKey, repoSlug, sameRepo, type RepoRef } from './shared/keys.ts'
+import {
+  batchChatKey,
+  batchIdFor,
+  batchKey,
+  batchPrOf,
+  batchPrRef,
+  batchPrSlug,
+  chatKey,
+  cleanBatchPrs,
+  extractPrRefs,
+  parseRepoSlug,
+  prKey,
+  repoSlug,
+  sameRepo,
+  type BatchPr,
+  type PrRefMatch,
+  type RepoRef
+} from './shared/keys.ts'
 import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
 import { ChatManager } from './worker/chat.ts'
@@ -14,9 +31,21 @@ import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
-import { writePointer } from './worker/pointer.ts'
+import { writeBatchPointer, writePointer } from './worker/pointer.ts'
+import {
+  BATCH_CONCURRENCY,
+  batchContext,
+  batchContextId,
+  batchSystemPrompt,
+  mapLimit,
+  MAX_BATCH_TABS,
+  mentionContext,
+  parseMention,
+  type BatchEntry,
+  type BatchItem
+} from './worker/batch.ts'
 import { BranchPrs, pickWorkspace, readClipboard, statusUpdate, usableBranch, type BranchPr, type PickReason } from './worker/quick.ts'
-import { isLocal, Repos } from './worker/repos.ts'
+import { isLocal, Repos, type WorkspaceRow } from './worker/repos.ts'
 
 export interface WorkerDeps {
   run: Runner
@@ -50,6 +79,32 @@ export type OpenTabResult =
   | { opened: true; path: string; workspaceId: string; via: PickReason }
   | { opened: false; reason: string; noWorkspace?: boolean; path?: string }
 
+/** What opening several PRs did: one tab, a Batch Hub, or one tab each. */
+export interface OpenManyResult {
+  opened: boolean
+  kind: 'pr' | 'hub' | 'tabs'
+  /** PRs opened (tabs), or in the hub. */
+  count: number
+  /** PRs left out by the tab limit. */
+  skipped?: number
+  reason?: string
+  noWorkspace?: boolean
+  path?: string
+  workspaceId?: string
+}
+
+/** The `openLocation` setting: stay in the active workspace, or go to the PR repo's one. */
+export type OpenLocation = 'current' | 'repo'
+/** The `multiPrBehavior` setting: several links open a Batch Hub, or a tab each. */
+export type MultiPrBehavior = 'hub' | 'tabs'
+
+/** A group's edits in the hub (PRs added or removed, a new title), kept per group id. */
+interface StoredBatch {
+  prs: BatchPr[]
+  title: string | null
+  at: number
+}
+
 /** Largest patch text in one `pr.diff` answer (answers may be 1 MiB). */
 export const DIFF_PAGE_CHARS = 700_000
 const DIFF_TTL_MS = 60_000
@@ -67,6 +122,25 @@ const DEFINITION_FILE_MAX = 1_000_000
 
 function fail(code: string, message: string): never {
   throw Object.assign(new Error(message), { code })
+}
+
+const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+function batchIdOf(input: { id?: unknown } | undefined): string {
+  const id = input?.id
+  if (typeof id !== 'string' || !BATCH_ID_RE.test(id)) fail('invalid_params', t('w.badBatch'))
+  return id
+}
+
+/** `[{ repo: 'owner/repo', number }]` from a frame, valid entries only, without repeats. */
+function wirePrs(value: unknown): PrRefMatch[] {
+  if (!Array.isArray(value)) return []
+  const prs: BatchPr[] = []
+  for (const raw of value.slice(0, 200) as { repo?: unknown; number?: unknown }[]) {
+    const ref = typeof raw?.repo === 'string' ? parseRepoSlug(raw.repo) : null
+    if (ref && typeof raw.number === 'number') prs.push(batchPrOf(ref, raw.number))
+  }
+  return cleanBatchPrs(prs).map((p) => ({ ref: batchPrRef(p), number: p.number }))
 }
 
 function refOf(input: { repo?: unknown } | undefined): RepoRef {
@@ -204,6 +278,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return null
     }
   }
+  const openLocation = async (): Promise<OpenLocation> => ((await setting('openLocation')) === 'repo' ? 'repo' : 'current')
+  const multiPrBehavior = async (): Promise<MultiPrBehavior> => ((await setting('multiPrBehavior')) === 'tabs' ? 'tabs' : 'hub')
+  /** Where a PR that comes from outside (a pasted or copied link) opens. */
+  const linkPrefer = async (): Promise<'repo' | 'focused'> => ((await openLocation()) === 'repo' ? 'repo' : 'focused')
   const gh = async () => resolve('gh', await setting('ghPath'))
   const git = async () => resolve('git', null)
   const resolveAgent = async (agent: AgentId) =>
@@ -230,6 +308,19 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     if (hit && Date.now() - hit.at < maxAge) return hit.pr
     const pr = await github.getPr(ref, number, signal)
     prCache.set(key, { at: Date.now(), pr })
+    return pr
+  }
+
+  const summaryCache = new Map<string, { at: number; pr: PrSummary }>()
+  /** A PR's row in the Batch Hub: the full PR when it is cached anyway, else one light `gh` call. */
+  const loadSummary = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal): Promise<PrSummary> => {
+    const key = prKey(repoSlug(ref), number)
+    const full = prCache.get(key)
+    if (full && Date.now() - full.at < maxAge) return full.pr
+    const hit = summaryCache.get(key)
+    if (hit && Date.now() - hit.at < maxAge) return hit.pr
+    const pr = await github.summary(ref, number, signal)
+    summaryCache.set(key, { at: Date.now(), pr })
     return pr
   }
 
@@ -350,23 +441,50 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     void orca.host.call('notifications.show', body ? { title, body } : { title }).catch(() => undefined)
   }
 
-  /** Writes the PR's pointer file in a local workspace and opens it in a PR Review tab. `prefer`
-   *  says which workspace comes first: one of the PR's repo, or the focused one. */
+  /** The local workspace a tab goes to. `prefer` says which comes first: one of `ref`'s repo, or
+   *  the focused (active) one; the other, then the first local workspace, are fallbacks. */
+  const pickTarget = async (ref: RepoRef | null, prefer: 'repo' | 'focused') => {
+    const listed = await repos.listWorkspaces()
+    const focused = await repos.focused(listed).catch(() => null)
+    const rows = focused && !listed.some((r) => r.id === focused.id) ? [...listed, focused] : listed
+    let repoIds = new Set<string>()
+    if (ref && !(prefer === 'focused' && focused && isLocal(focused))) {
+      const local = rows.filter(isLocal)
+      const remotes = await Promise.all(local.map((r) => repos.remoteOf(r.path)))
+      repoIds = new Set(local.filter((_, i) => sameRepo(remotes[i], ref)).map((r) => r.id))
+    }
+    return { pick: pickWorkspace({ rows, repoIds, focusedId: focused?.id ?? null, prefer }), focused }
+  }
+
+  /** Opens a written pointer file in its workspace, showing that workspace first. */
+  const showPointer = async (
+    row: WorkspaceRow,
+    focused: WorkspaceRow | null,
+    relPath: string,
+    via: PickReason
+  ): Promise<OpenTabResult> => {
+    if (focused?.id !== row.id) {
+      // Show the workspace that gets the tab, so the tab is not opened out of sight.
+      await orca.host.call('workspace.open', { workspaceId: row.id }).catch(() => undefined)
+    }
+    try {
+      // Orca takes a path relative to the workspace (an absolute one is refused).
+      await orca.host.call('editor.open', { workspaceId: row.id, path: relPath })
+    } catch (error) {
+      return { opened: false, reason: t('w.tabFailed', { error: (error as Error).message }), path: relPath }
+    }
+    return { opened: true, path: relPath, workspaceId: row.id, via }
+  }
+
+  /** Writes the PR's pointer file in a local workspace and opens it in a PR Review tab. The tab's
+   *  workspace only decides where it shows: the chat and Go to Definition still use a local
+   *  checkout of the PR's repo, wherever the tab is. */
   const openPrTab = async (
     ref: RepoRef,
     number: number,
     extra: { title?: string; url?: string; prefer: 'repo' | 'focused' }
   ): Promise<OpenTabResult> => {
-    const listed = await repos.listWorkspaces()
-    const focused = await repos.focused(listed).catch(() => null)
-    const rows = focused && !listed.some((r) => r.id === focused.id) ? [...listed, focused] : listed
-    let repoIds = new Set<string>()
-    if (!(extra.prefer === 'focused' && focused && isLocal(focused))) {
-      const local = rows.filter(isLocal)
-      const remotes = await Promise.all(local.map((r) => repos.remoteOf(r.path)))
-      repoIds = new Set(local.filter((_, i) => sameRepo(remotes[i], ref)).map((r) => r.id))
-    }
-    const pick = pickWorkspace({ rows, repoIds, focusedId: focused?.id ?? null, prefer: extra.prefer })
+    const { pick, focused } = await pickTarget(ref, extra.prefer)
     if (!pick) return { opened: false, noWorkspace: true, reason: t('w.noLocalWorkspace') }
     const gitBin = await git().catch(() => null)
     const pointer = await writePointer({
@@ -378,20 +496,102 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       title: extra.title?.slice(0, 300),
       url: extra.url && /^https:\/\//.test(extra.url) ? extra.url : undefined
     })
-    if (focused?.id !== pick.row.id) {
-      // Show the workspace that gets the tab, so the tab is not opened out of sight.
-      await orca.host.call('workspace.open', { workspaceId: pick.row.id }).catch(() => undefined)
+    return showPointer(pick.row, focused, pointer.relPath, pick.reason)
+  }
+
+  const storedBatch = async (id: string): Promise<StoredBatch | null> => {
+    const raw = (await orca.storage.get(batchKey(id)).catch(() => null)) as Partial<StoredBatch> | null
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.prs)) return null
+    return { prs: cleanBatchPrs(raw.prs), title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 200) : null, at: Number(raw.at) || 0 }
+  }
+
+  const saveBatch = async (id: string, prs: BatchPr[], title: string | null): Promise<StoredBatch> => {
+    const value: StoredBatch = { prs: cleanBatchPrs(prs), title: title?.trim().slice(0, 200) || null, at: Date.now() }
+    await orca.storage.set(batchKey(id), value as unknown as never)
+    return value
+  }
+
+  /** Writes a group's pointer file and opens the Batch Hub in a tab. */
+  const openBatchTab = async (found: PrRefMatch[], prefer: 'repo' | 'focused', title?: string): Promise<OpenManyResult> => {
+    const prs = cleanBatchPrs(found.map((f) => batchPrOf(f.ref, f.number)))
+    const id = batchIdFor(prs)
+    const { pick, focused } = await pickTarget(found[0]?.ref ?? null, prefer)
+    if (!pick) return { opened: false, kind: 'hub', count: prs.length, noWorkspace: true, reason: t('w.noLocalWorkspace') }
+    // A new paste of the same links starts from what was pasted, keeping a title given in the hub.
+    const before = await storedBatch(id)
+    await saveBatch(id, prs, title ?? before?.title ?? null).catch(() => undefined)
+    const pointer = await writeBatchPointer({
+      run: deps.run,
+      git: await git().catch(() => null),
+      workspacePath: pick.row.path,
+      id,
+      prs,
+      ...(title ? { title } : {})
+    })
+    const out = await showPointer(pick.row, focused, pointer.relPath, pick.reason)
+    if (!out.opened) return { opened: false, kind: 'hub', count: prs.length, reason: out.reason, ...(out.path ? { path: out.path } : {}) }
+    return { opened: true, kind: 'hub', count: prs.length, path: out.path, workspaceId: out.workspaceId }
+  }
+
+  /** Several PRs: one opens directly; more open a Batch Hub or a tab each (`multiPrBehavior`, or
+   *  `mode` when the hub's "Open all tabs" asks), at most `MAX_BATCH_TABS` tabs. */
+  const openMany = async (found: PrRefMatch[], options: { mode?: 'auto' | 'hub' | 'tabs'; title?: string } = {}): Promise<OpenManyResult> => {
+    if (found.length === 0) return { opened: false, kind: 'pr', count: 0, reason: t('w.clipboardNoPr') }
+    const prefer = await linkPrefer()
+    for (const f of found) void repos.remember(repoSlug(f.ref)).catch(() => undefined)
+    if (found.length === 1) {
+      const out = await openPrTab(found[0].ref, found[0].number, { prefer })
+      if (out.opened) return { opened: true, kind: 'pr', count: 1, path: out.path, workspaceId: out.workspaceId }
+      return { opened: false, kind: 'pr', count: 1, reason: out.reason, ...(out.noWorkspace ? { noWorkspace: true } : {}) }
     }
-    try {
-      await orca.host.call('editor.open', { workspaceId: pick.row.id, path: pointer.relPath })
-    } catch (first) {
-      try {
-        await orca.host.call('editor.open', { workspaceId: pick.row.id, path: pointer.absPath })
-      } catch {
-        return { opened: false, reason: t('w.tabFailed', { error: (first as Error).message }), path: pointer.relPath }
-      }
+    const mode = !options.mode || options.mode === 'auto' ? await multiPrBehavior() : options.mode
+    if (mode === 'hub') return openBatchTab(found, prefer, options.title)
+    const list = found.slice(0, MAX_BATCH_TABS)
+    let opened = 0
+    let last: OpenTabResult | null = null
+    // One at a time: each tab may switch workspaces, and Orca opens them in this order.
+    for (const f of list) {
+      last = await openPrTab(f.ref, f.number, { prefer }).catch((error): OpenTabResult => ({ opened: false, reason: (error as Error).message }))
+      if (last.opened) opened++
+      else if (last.noWorkspace) break
     }
-    return { opened: true, path: pointer.relPath, workspaceId: pick.row.id, via: pick.reason }
+    const skipped = found.length - list.length
+    return {
+      opened: opened > 0,
+      kind: 'tabs',
+      count: opened,
+      ...(skipped > 0 ? { skipped } : {}),
+      ...(opened === 0 && last && !last.opened ? { reason: last.reason, ...(last.noWorkspace ? { noWorkspace: true } : {}) } : {})
+    }
+  }
+
+  /** Every PR of a group with its diff, for the group chat (cached a few minutes, like one PR's). */
+  const batchEntries = async (prs: BatchPr[]): Promise<BatchEntry[]> => {
+    const results = await mapLimit(prs, BATCH_CONCURRENCY, async (p) => {
+      const ref = batchPrRef(p)
+      const [pr, files] = await Promise.all([loadPr(ref, p.number, 5 * 60_000), loadDiff(ref, p.number, 5 * 60_000).catch(() => null)])
+      return { pr, files }
+    })
+    return results.map((r, i) => ({
+      slug: batchPrSlug(prs[i]),
+      number: prs[i].number,
+      pr: 'value' in r ? r.value.pr : null,
+      files: 'value' in r ? r.value.files : null,
+      ...('error' in r ? { error: r.error.message } : {})
+    }))
+  }
+
+  /** A local checkout of one of the group's repos (in group order), for the chat to read code. */
+  const batchCwd = async (entries: BatchEntry[]): Promise<string | null> => {
+    const tried = new Set<string>()
+    for (const e of entries) {
+      const ref = parseRepoSlug(e.slug)
+      if (!ref || tried.has(e.slug.toLowerCase())) continue
+      tried.add(e.slug.toLowerCase())
+      const [ws] = await repos.workspacesFor(ref, e.pr?.headRefName).catch(() => [])
+      if (ws) return repos.pathOf(ws.workspaceId)
+    }
+    return null
   }
 
   /** With no local workspace there is no tab to open: hand the PR to the panel, now if it is
@@ -460,9 +660,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- commands
 
-  /** The PR link on the clipboard, or why there is none. Only the parsed link leaves here. */
+  /** The PR links on the clipboard, or why there are none. Only the parsed links leave here. */
   const clipboardPr = async (): Promise<
-    { found: { ref: RepoRef; number: number } } | { found: null; title: string; body: string; reason: string }
+    { found: PrRefMatch; all: PrRefMatch[] } | { found: null; title: string; body: string; reason: string }
   > => {
     let text: string
     try {
@@ -471,8 +671,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const message = (error as Error).message
       return { found: null, title: t('w.clipboardReadTitle'), body: message, reason: message }
     }
-    const found = findPrRef(text)
-    if (found) return { found }
+    const all = extractPrRefs(text)
+    if (all.length > 0) return { found: all[0], all }
     return {
       found: null,
       title: t('w.clipboardNoPrTitle'),
@@ -490,8 +690,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     const found = clip.found
     const slug = repoSlug(found.ref)
     const label = `${slug}#${found.number}`
+    if (clip.all.length > 1) return reportMany(await openMany(clip.all).catch((error): OpenManyResult => ({ opened: false, kind: 'hub', count: 0, reason: (error as Error).message })), clip.all)
     void repos.remember(slug).catch(() => undefined)
-    const out = await openPrTab(found.ref, found.number, { prefer: 'repo' }).catch(
+    const out = await openPrTab(found.ref, found.number, { prefer: await linkPrefer() }).catch(
       (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
     )
     if (out.opened) return t('w.opened', { pr: label })
@@ -502,6 +703,20 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     }
     notify(t('w.openFailedTitle', { pr: label }), out.reason)
     return out.reason
+  }
+
+  /** What a command says after opening several PRs (and the notifications it shows). */
+  const reportMany = async (out: OpenManyResult, all: PrRefMatch[]): Promise<string> => {
+    if (out.skipped) notify(t('w.tabsCappedTitle', { max: MAX_BATCH_TABS }), t('w.tabsCappedBody', { count: out.skipped }))
+    if (out.opened) return out.kind === 'hub' ? t('w.openedBatch', { count: out.count }) : t('w.openedTabs', { count: out.count })
+    if (out.noWorkspace) {
+      await handToPanel(repoSlug(all[0].ref), all[0].number)
+      notify(t('w.noWorkspaceTitle'), t('w.noWorkspaceBatchBody', { count: all.length }))
+      return out.reason ?? t('w.noLocalWorkspace')
+    }
+    const reason = out.reason ?? t('w.unknownError')
+    notify(t('w.openBatchFailedTitle', { count: all.length }), reason)
+    return reason
   }
 
   const openCurrentBranch = async (): Promise<string> => {
@@ -552,7 +767,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('clipboard.prRef', async () => {
       const clip = await clipboardPr()
       if (!clip.found) return { pr: null, reason: `${clip.title}. ${clip.body}` }
-      return { pr: { repo: repoSlug(clip.found.ref), number: clip.found.number } }
+      const pr = { repo: repoSlug(clip.found.ref), number: clip.found.number }
+      if (clip.all.length < 2) return { pr }
+      return { pr, prs: clip.all.map((f) => ({ repo: repoSlug(f.ref), number: f.number })) }
     }),
     orca.panels.handle('repo.context', async () => {
       try {
@@ -758,7 +975,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const out = await openPrTab(ref, number, {
         title: typeof input.title === 'string' ? input.title : undefined,
         url: typeof input.url === 'string' ? input.url : undefined,
-        prefer: input.prefer === 'repo' ? 'repo' : 'focused'
+        // `repo` marks a pasted link: it opens where the `openLocation` setting says.
+        prefer: input.prefer === 'repo' ? await linkPrefer() : 'focused'
       })
       if (!out.opened) return { opened: false, reason: out.reason, ...(out.path ? { path: out.path } : {}), ...(out.noWorkspace ? { noWorkspace: true } : {}) }
       return { opened: true, path: out.path, workspaceId: out.workspaceId }
@@ -890,6 +1108,98 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('chat.clear', async (input) => {
       const ref = refOf(input)
       await chat.clear(chatKey(repoSlug(ref), numberOf(input)))
+      return { ok: true as const }
+    }),
+
+    // ------------------------------------------------------------ PR groups (Batch Hub)
+
+    // Several links pasted in the panel, or the hub's "Open all tabs".
+    orca.panels.handle('batch.open', async (input) => {
+      const found = wirePrs(input?.prs)
+      if (found.length === 0) fail('invalid_params', t('w.batchEmpty'))
+      const mode = input.mode === 'hub' || input.mode === 'tabs' ? input.mode : 'auto'
+      const out = await openMany(found, { mode, title: oneLine(input.title, 200) })
+      if (out.skipped) notify(t('w.tabsCappedTitle', { max: MAX_BATCH_TABS }), t('w.tabsCappedBody', { count: out.skipped }))
+      return out
+    }),
+
+    // The group as last edited in the hub; a new group starts from its pointer file.
+    orca.panels.handle('batch.state', async (input) => {
+      const id = batchIdOf(input)
+      const stored = await storedBatch(id)
+      if (stored) return { prs: stored.prs, title: stored.title }
+      const prs = cleanBatchPrs(input.prs)
+      const title = oneLine(input.title, 200) ?? null
+      await saveBatch(id, prs, title).catch(() => undefined)
+      return { prs, title }
+    }),
+
+    orca.panels.handle('batch.save', async (input) => {
+      const id = batchIdOf(input)
+      const saved = await saveBatch(id, cleanBatchPrs(input.prs), typeof input.title === 'string' ? input.title : null)
+      return { prs: saved.prs, title: saved.title }
+    }),
+
+    // Every PR's row, a few at a time; each one is posted (`batch.item`) as soon as it loads, so a
+    // slow or broken PR only holds up its own row.
+    orca.panels.handle('batch.load', async (input, { signal }) => {
+      const id = batchIdOf(input)
+      const prs = cleanBatchPrs(input.prs)
+      const maxAge = input.refresh ? 0 : PR_TTL_MS
+      const itemOf = (p: BatchPr, result: { value: PrSummary } | { error: Error }): BatchItem => ({
+        repo: batchPrSlug(p),
+        number: p.number,
+        ...('value' in result ? { pr: result.value } : { error: result.error.message || t('w.unknownError') })
+      })
+      const results = await mapLimit(
+        prs,
+        BATCH_CONCURRENCY,
+        (p) => loadSummary(batchPrRef(p), p.number, maxAge, signal),
+        (index, result) => orca.panels.post('batch.item', { id, index, item: itemOf(prs[index], result) })
+      )
+      return { items: results.map((r, i) => itemOf(prs[i], r)) }
+    }),
+
+    orca.panels.handle('batch.chatHistory', async (input) => {
+      const key = batchChatKey(batchIdOf(input))
+      return { ...(await chat.history(key)), runningRunId: chat.runningRunId(key) }
+    }),
+
+    // The group's agent chat: every PR's context (trimmed), plus the full diff of PRs mentioned
+    // with @owner/repo#n. It runs in a local checkout of one of the group's repos, when there is one.
+    orca.panels.handle('batch.chatSend', async (input) => {
+      const id = batchIdOf(input)
+      const prs = cleanBatchPrs(input.prs)
+      if (prs.length === 0) fail('invalid_params', t('w.batchEmpty'))
+      const text = textOf(input.text, 'message', 40_000)
+      const choice = validChoice(input.agent)
+      if (input.agent && !choice) fail('invalid_params', t('w.badAgent'))
+      const attachments = validAttachments(input.attachments).filter((a) => a.kind === 'file' && parseMention(a.path))
+      const entries = await batchEntries(prs)
+      const mentioned = new Set(attachments.map((a) => a.path.toLowerCase()))
+      const mentions = mentionContext(entries.filter((e) => mentioned.has(`${e.slug}#${e.number}`.toLowerCase())))
+      const cwd = await batchCwd(entries)
+      const key = batchChatKey(id)
+      const { runId, message, by } = await chat.send(
+        key,
+        text,
+        attachments,
+        {
+          slug: `batch:${id}`,
+          number: 0,
+          pr: null,
+          files: null,
+          cwd,
+          fallbackCwd: tmpdir(),
+          batch: { system: batchSystemPrompt(entries.length, Boolean(cwd)), context: batchContext(entries), contextId: batchContextId(entries), mentions }
+        },
+        choice
+      )
+      return { runId, key, message, by }
+    }),
+
+    orca.panels.handle('batch.chatClear', async (input) => {
+      await chat.clear(batchChatKey(batchIdOf(input)))
       return { ok: true as const }
     }),
 

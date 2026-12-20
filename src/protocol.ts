@@ -1,6 +1,10 @@
 // The frame <-> worker contract, declared once: the panel, the custom editor and src/worker.ts
 // all read it. Every GitHub and agent call happens in the worker; frames only ask it.
 
+import type { BatchPr } from './shared/keys.ts'
+
+export type { BatchPr }
+
 export type PrState = 'OPEN' | 'CLOSED' | 'MERGED'
 export type ListState = 'open' | 'closed' | 'all'
 export type ReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'
@@ -317,6 +321,34 @@ export interface AgentWorkspace {
   onHeadBranch: boolean
 }
 
+/** One row of the Batch Hub: the PR's summary, or why it did not load. */
+export interface BatchItem {
+  /** `owner/repo` (or `host/owner/repo`). */
+  repo: string
+  number: number
+  pr?: PrSummary
+  error?: string
+}
+
+/** A PR as frames name it in requests. */
+export interface PrRefWire {
+  repo: string
+  number: number
+}
+
+export interface OpenManyOutput {
+  opened: boolean
+  /** One PR opened directly, a Batch Hub, or one tab per PR. */
+  kind: 'pr' | 'hub' | 'tabs'
+  count: number
+  /** PRs left out by the tab limit. */
+  skipped?: number
+  reason?: string
+  noWorkspace?: boolean
+  path?: string
+  workspaceId?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     /** A frame reports Orca's UI language (`orca.locale`), so the worker's notifications, errors
@@ -424,7 +456,36 @@ declare module 'orca' {
     }
     /** Reads the clipboard on the host and answers the PR link in it (never the raw text), or
      *  why there is none. */
-    'clipboard.prRef': { output: { pr: { repo: string; number: number } | null; reason?: string } }
+    'clipboard.prRef': { output: { pr: { repo: string; number: number } | null; prs?: PrRefWire[]; reason?: string } }
+    /** Opens several PRs: one directly, more as a Batch Hub or a tab each (`mode`, else the
+     *  `multiPrBehavior` setting), where the `openLocation` setting says. */
+    'batch.open': {
+      input: { prs: PrRefWire[]; mode?: 'auto' | 'hub' | 'tabs'; title?: string }
+      output: OpenManyOutput
+    }
+    /** A group as last edited in its hub; the pointer file's PRs seed a group seen for the first time. */
+    'batch.state': {
+      input: { id: string; prs: BatchPr[]; title?: string }
+      output: { prs: BatchPr[]; title: string | null }
+    }
+    /** Saves a group's PRs (added or removed in the hub) and title. */
+    'batch.save': {
+      input: { id: string; prs: BatchPr[]; title?: string | null }
+      output: { prs: BatchPr[]; title: string | null }
+    }
+    /** Every PR's row, loaded a few at a time; each row is also posted as `batch.item`. */
+    'batch.load': {
+      input: { id: string; prs: BatchPr[]; refresh?: boolean }
+      output: { items: BatchItem[] }
+    }
+    'batch.chatHistory': { input: { id: string }; output: ChatHistory & { runningRunId: string | null } }
+    /** The group chat: every PR's context, and the full diff of PRs mentioned as `owner/repo#n`
+     *  file attachments. Streams as `chat.delta` / `chat.done` like a PR chat. */
+    'batch.chatSend': {
+      input: { id: string; prs: BatchPr[]; text: string; attachments?: ChatAttachment[]; agent?: AgentChoice }
+      output: { runId: string; key: string; message: ChatMessage; by: AgentStamp }
+    }
+    'batch.chatClear': { input: { id: string }; output: { ok: true } }
     /** The local workspace an agent would run in for this PR, if any. */
     'pr.agentWorkspace': {
       input: { repo: string; headRefName?: string }
@@ -469,5 +530,7 @@ declare module 'orca' {
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }
     /** A PR a command could not open in a tab (no local workspace): the panel shows it. */
     'pr.open': { repo: string; number: number }
+    /** One Batch Hub row as soon as it loaded (or failed). */
+    'batch.item': { id: string; index: number; item: BatchItem }
   }
 }

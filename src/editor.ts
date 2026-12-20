@@ -1,8 +1,10 @@
 // Custom editor entry for `*.pr-review.json` pointer files: the file only names the PR
-// (`{ "kind": "orca-pr-review", "repo": "owner/repo", "number": 12 }`); the view loads the rest
-// from the worker. The editor never writes the file.
+// (`{ "kind": "orca-pr-review", "repo": "owner/repo", "number": 12 }`), or a group of PRs, the
+// Batch Hub (`{ "kind": "batch", "id": "…", "prs": [{ "owner", "repo", "number" }] }`); the view
+// loads the rest from the worker. The editor never writes the file.
 import { t } from './shared/i18n.ts'
-import { parsePointer } from './shared/keys.ts'
+import { parseAnyPointer } from './shared/keys.ts'
+import { BatchView } from './ui/batchView.ts'
 import { reportLocale, watchTheme, wireLinks } from './ui/bridge.ts'
 import { h, icon } from './ui/dom.ts'
 import { watchImages } from './ui/images.ts'
@@ -16,11 +18,11 @@ document.body.appendChild(root)
 wireLinks(document.body)
 watchImages(document.body)
 
-let view: PrView | null = null
+let view: PrView | BatchView | null = null
 let shown = ''
 
 function show(text: string): void {
-  const pointer = parsePointer(text)
+  const pointer = parseAnyPointer(text)
   if (!pointer) {
     view?.dispose()
     view = null
@@ -40,11 +42,11 @@ function show(text: string): void {
     )
     return
   }
-  const id = `${pointer.repo}#${pointer.number}`
+  const id = pointer.type === 'batch' ? `batch:${pointer.id}` : `${pointer.repo}#${pointer.number}`
   if (id === shown) return
   shown = id
   view?.dispose()
-  view = new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor' })
+  view = pointer.type === 'batch' ? new BatchView(pointer) : new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor' })
   void view.mount(root)
 }
 

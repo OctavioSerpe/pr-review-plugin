@@ -316,6 +316,12 @@ export class GitHub {
     return raw.map((pr) => toSummary(pr))
   }
 
+  /** One PR's row fields (state, checks, review, size): one `gh pr view`, for the Batch Hub. */
+  async summary(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrSummary> {
+    const raw = await this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal })
+    return toSummary(raw)
+  }
+
   async threads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<ReviewThread[]> {
     const threads: ReviewThread[] = []
     let cursor: string | null = null

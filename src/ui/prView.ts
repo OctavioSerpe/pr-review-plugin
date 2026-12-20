@@ -48,6 +48,8 @@ export interface PrViewOptions {
   number: number
   mode: 'editor' | 'panel'
   onBack?: () => void
+  /** A labelled back button instead of the bare arrow (the Batch Hub's "← All PRs (N)"). */
+  backLabel?: string
   onOpenInTab?: () => void
 }
 
@@ -79,7 +81,7 @@ export function stateBadge(pr: { state: string; isDraft: boolean }, big = false)
   return h('span', { class: `${cls} state-open` }, icon('pr', big ? 14 : 12), 'Open')
 }
 
-function stateIcon(pr: { state: string; isDraft: boolean }, size = 16): HTMLElement {
+export function stateIcon(pr: { state: string; isDraft: boolean }, size = 16): HTMLElement {
   const [name, cls, label] =
     pr.state === 'MERGED'
       ? ['merged', 'state-merged', 'Merged']
@@ -133,7 +135,7 @@ export function diffBar(add: number, del: number): HTMLElement {
   )
 }
 
-function stat(add: number, del: number): HTMLElement {
+export function stat(add: number, del: number): HTMLElement {
   return h('span', { class: 'stat' }, h('span', { class: 'c-add' }, `+${add}`), h('span', { class: 'c-del' }, `−${del}`))
 }
 
@@ -975,7 +977,11 @@ export class PrView {
     )
     replace(
       this.top,
-      o.onBack ? h('button', { class: 'icon-btn', title: t('pr.backToList'), 'aria-label': t('pr.back'), onClick: () => o.onBack?.() }, icon('back', 15)) : null,
+      o.onBack && o.backLabel
+        ? h('button', { class: 'btn btn-xs btn-ghost crumb', title: o.backLabel, onClick: () => o.onBack?.() }, icon('back', 13), this.compact ? null : o.backLabel)
+        : o.onBack
+          ? h('button', { class: 'icon-btn', title: t('pr.backToList'), 'aria-label': t('pr.back'), onClick: () => o.onBack?.() }, icon('back', 15))
+          : null,
       pr ? stateIcon(pr) : this.loadingPr ? h('span', { class: 'spinner sm' }) : icon('pr', 16, 'muted'),
       h(
         'div',

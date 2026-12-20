@@ -10,6 +10,7 @@ import { intlLocale, lang, resolveLang, setLang, workerLocale } from './shared/i
 import { activateWith, diffPage, LOCALE_KEY, validAttachments } from './worker.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
+import { batchIdFor } from './shared/keys.ts'
 
 type Call = { file: string; args: string[]; input?: string; cwd?: string }
 type Reply = string | Error | ((call: Call) => string | Error)
@@ -1090,16 +1091,19 @@ test('antigravity gets its prompt as a stream-json line and the effort folded in
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
-const quickRoutes = (dir: string): [RegExp, Reply][] => [
+const quickRoutes = (dir: string, otherDir = '/Users/me/code/other'): [RegExp, Reply][] => [
   [/^git rev-parse --git-path info\/exclude$/, '.git/info/exclude\n'],
   [new RegExp(`^git -C ${escapeRe(dir)} remote get-url origin$`), 'git@github.com:octo/demo.git\n'],
-  [/^git -C \/Users\/me\/code\/other remote get-url origin$/, 'https://github.com/acme/other.git\n']
+  [new RegExp(`^git -C ${escapeRe(otherDir)} remote get-url origin$`), 'https://github.com/acme/other.git\n']
 ]
 
 /** Orca with a workspace of acme/other and, when `demoDir` is given, one of octo/demo in that
  *  folder; `focused` names the one in front. */
-function quickHost(options: { demoDir?: string; focused?: 'other' | 'demo' } = {}) {
-  const other = { id: 'repo-2::/Users/me/code/other', kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: '/Users/me/code/other', branch: 'main', hostId: 'local' }
+function quickHost(
+  options: { demoDir?: string; focused?: 'other' | 'demo'; otherDir?: string; settings?: { openLocation?: string; multiPrBehavior?: string } } = {}
+) {
+  const otherPath = options.otherDir ?? '/Users/me/code/other'
+  const other = { id: `repo-2::${otherPath}`, kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: otherPath, branch: 'main', hostId: 'local' }
   const demo = options.demoDir
     ? { id: `repo-1::${options.demoDir}`, kind: 'worktree', name: 'demo', project: 'demo', projectId: 'p1', path: options.demoDir, branch: 'refs/heads/feat', hostId: 'local' }
     : null
@@ -1111,7 +1115,8 @@ function quickHost(options: { demoDir?: string; focused?: 'other' | 'demo' } = {
       'workspace.open': { opened: true },
       'editor.open': { opened: true },
       'statusBar.update': { ok: true }
-    }
+    },
+    ...(options.settings ? { settings: options.settings } : {})
   })
 }
 
@@ -1140,11 +1145,11 @@ async function withDir(fn: (dir: string) => Promise<void>): Promise<void> {
 const readPointer = async (dir: string, name: string) =>
   JSON.parse(await readFile(path.join(dir, '.orca-pr-review', name), 'utf8')) as Record<string, unknown>
 
-test('Open PR from clipboard opens a copied link in a workspace of that repo', () =>
+test('Open PR from clipboard with openLocation "repo" opens a copied link in a workspace of that repo', () =>
   withDir(async (dir) => {
     const w = worker(
       [[/^pbpaste ?$/, 'mirá esto: https://github.com/octo/demo/pull/7/files#diff-9a1 y avisame\n'], ...quickRoutes(dir)],
-      { host: quickHost({ demoDir: dir }) }
+      { host: quickHost({ demoDir: dir, settings: { openLocation: 'repo' } }) }
     )
     const mounted = await w.mount()
     assert.equal(await mounted.command('pr-review.openFromClipboard'), 'octo/demo#7 abierto en PR Review.')
@@ -1240,9 +1245,9 @@ test('Open PR from clipboard with no local workspace notifies and hands the PR t
   await mounted.deactivate()
 })
 
-test('pr.openEditor with prefer repo (a link pasted in the panel) uses a workspace of that repo', () =>
+test('pr.openEditor with prefer repo (a link pasted in the panel) and openLocation "repo" uses a workspace of that repo', () =>
   withDir(async (dir) => {
-    const w = worker(quickRoutes(dir), { host: quickHost({ demoDir: dir }) })
+    const w = worker(quickRoutes(dir), { host: quickHost({ demoDir: dir, settings: { openLocation: 'repo' } }) })
     const mounted = await w.mount()
     const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, prefer: 'repo' })
     assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
@@ -1384,3 +1389,213 @@ test('the status bar follows the focused workspace and asks gh at most once per 
     assert.equal(w.runner.calls.filter((c) => c.file === '/fake/bin/gh').at(-1)?.args.at(-1), 'main')
     await mounted.deactivate()
   }))
+
+// ---------------------------------------------------------------- several PRs (Batch Hub) and settings
+
+test('openLocation "current" (the default) opens a copied link in the active workspace; the agent still uses the repo checkout', () =>
+  withDir((dir) =>
+    withDir(async (otherDir) => {
+      const w = worker([[/^pbpaste ?$/, 'https://github.com/octo/demo/pull/7'], ...quickRoutes(dir, otherDir)], {
+        host: quickHost({ demoDir: dir, otherDir })
+      })
+      const mounted = await w.mount()
+      assert.equal(await mounted.command('pr-review.openFromClipboard'), 'octo/demo#7 abierto en PR Review.')
+      // The active workspace (acme/other) gets the tab: no workspace switch.
+      assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [])
+      assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [
+        { workspaceId: `repo-2::${otherDir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' }
+      ])
+      assert.equal((await readPointer(otherDir, 'octo__demo__pr-7.pr-review.json')).repo, 'octo/demo')
+      // The chat and Go to Definition still find the local checkout of octo/demo.
+      const agent = await mounted.request('pr.agentWorkspace', { repo: REPO, headRefName: 'feat' })
+      assert.equal(agent.workspace?.workspaceId, `repo-1::${dir}`)
+      // A link pasted in the panel follows the setting too.
+      const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, prefer: 'repo' })
+      assert.equal(out.workspaceId, `repo-2::${otherDir}`)
+      assert.deepEqual(mounted.refusals, [])
+      await mounted.deactivate()
+    })
+  ))
+
+const SLACK_MESSAGE = [
+  'Hey team, can someone review these today? 🙏',
+  '• <https://github.com/octo/demo/pull/7|octo/demo#7> API change',
+  '• https://github.com/acme/web/pull/12/files and acme/web#12 again',
+  '• also octo/demo#9',
+  'thanks!'
+].join('\n')
+
+test('Open PR from clipboard with several links opens a Batch Hub (multiPrBehavior "hub", the default)', () =>
+  withDir((dir) =>
+    withDir(async (otherDir) => {
+      const w = worker([[/^pbpaste ?$/, SLACK_MESSAGE], ...quickRoutes(dir, otherDir)], { host: quickHost({ demoDir: dir, otherDir }) })
+      const mounted = await w.mount()
+      assert.equal(await mounted.command('pr-review.openFromClipboard'), 'Batch Hub abierto con 3 PRs.')
+      const prs = [
+        { owner: 'octo', repo: 'demo', number: 7 },
+        { owner: 'acme', repo: 'web', number: 12 },
+        { owner: 'octo', repo: 'demo', number: 9 }
+      ]
+      const id = batchIdFor(prs)
+      assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: `repo-2::${otherDir}`, path: `.orca-pr-review/batch-${id}.pr-review.json` }])
+      assert.deepEqual(await readPointer(otherDir, `batch-${id}.pr-review.json`), { version: 1, kind: 'batch', id, prs })
+      assert.deepEqual((mounted.host.data().storage[`batch:${id}`] as { prs: unknown }).prs, prs)
+      // The clipboard button of the panel gets every link, in order.
+      assert.deepEqual(await mounted.request('clipboard.prRef', undefined), {
+        pr: { repo: 'octo/demo', number: 7 },
+        prs: [
+          { repo: 'octo/demo', number: 7 },
+          { repo: 'acme/web', number: 12 },
+          { repo: 'octo/demo', number: 9 }
+        ]
+      })
+      assert.deepEqual(paramsOf(mounted.host, 'notifications.show'), [])
+      await mounted.deactivate()
+    })
+  ))
+
+test('multiPrBehavior "tabs" opens a tab per PR, at most 10, and says what it left out', () =>
+  withDir((dir) =>
+    withDir(async (otherDir) => {
+      const links = Array.from({ length: 12 }, (_, i) => `octo/demo#${i + 1}`).join('\n')
+      const w = worker([[/^pbpaste ?$/, links], ...quickRoutes(dir, otherDir)], {
+        host: quickHost({ demoDir: dir, otherDir, settings: { multiPrBehavior: 'tabs' } })
+      })
+      const mounted = await w.mount()
+      assert.equal(await mounted.command('pr-review.openFromClipboard'), 'Pestañas de PR abiertas: 10.')
+      const opened = paramsOf(mounted.host, 'editor.open') as { path: string }[]
+      assert.deepEqual(opened.map((o) => o.path), Array.from({ length: 10 }, (_, i) => `.orca-pr-review/octo__demo__pr-${i + 1}.pr-review.json`))
+      const [note] = paramsOf(mounted.host, 'notifications.show') as { title: string; body: string }[]
+      assert.equal(note.title, 'Como máximo 10 pestañas a la vez')
+      assert.match(note.body, /Quedaron afuera: 2\./)
+      await mounted.deactivate()
+    })
+  ))
+
+test('batch.open: one PR opens directly; the hub\'s "Open all tabs" opens a tab each', () =>
+  withDir((dir) =>
+    withDir(async (otherDir) => {
+      const w = worker(quickRoutes(dir, otherDir), { host: quickHost({ demoDir: dir, otherDir }) })
+      const mounted = await w.mount()
+      const one = await mounted.request('batch.open', { prs: [{ repo: REPO, number: 7 }] })
+      assert.deepEqual([one.opened, one.kind, one.count], [true, 'pr', 1])
+      const tabs = await mounted.request('batch.open', { prs: [{ repo: REPO, number: 8 }, { repo: 'acme/web', number: 3 }], mode: 'tabs' })
+      assert.deepEqual([tabs.opened, tabs.kind, tabs.count], [true, 'tabs', 2])
+      assert.deepEqual((paramsOf(mounted.host, 'editor.open') as { path: string }[]).map((o) => o.path), [
+        '.orca-pr-review/octo__demo__pr-7.pr-review.json',
+        '.orca-pr-review/octo__demo__pr-8.pr-review.json',
+        '.orca-pr-review/acme__web__pr-3.pr-review.json'
+      ])
+      await assert.rejects(mounted.request('batch.open', { prs: [{ repo: 'bad repo', number: 1 }] }), hasCode('invalid_params'))
+      await mounted.deactivate()
+    })
+  ))
+
+const summaryJson = (number: number, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ ...(JSON.parse(LIST_JSON) as Record<string, unknown>[])[0], number, url: `https://github.com/x/pull/${number}`, ...extra })
+
+test('batch.load loads every row on its own: posts each one, and an error stays in its row', async () => {
+  const fields = escapeRe(LIST_FIELDS)
+  const w = worker([
+    [new RegExp(`^gh pr view 7 --repo octo/demo --json ${fields}$`), summaryJson(7)],
+    [new RegExp(`^gh pr view 8 --repo octo/demo --json ${fields}$`), new Error('GraphQL: Could not resolve to a PullRequest with the number of 8.')],
+    [new RegExp(`^gh pr view 3 --repo acme/web --json ${fields}$`), summaryJson(3, { state: 'MERGED', title: 'Web side' })]
+  ])
+  const mounted = await w.mount()
+  const prs = [
+    { owner: 'octo', repo: 'demo', number: 7 },
+    { owner: 'octo', repo: 'demo', number: 8 },
+    { owner: 'acme', repo: 'web', number: 3 }
+  ]
+  const out = await mounted.request('batch.load', { id: 'b1', prs })
+  assert.deepEqual(out.items.map((i) => [i.repo, i.number, i.pr?.state ?? null, Boolean(i.error)]), [
+    ['octo/demo', 7, 'OPEN', false],
+    ['octo/demo', 8, null, true],
+    ['acme/web', 3, 'MERGED', false]
+  ])
+  assert.match(out.items[1].error ?? '', /Could not resolve/)
+  assert.equal(out.items[0].pr?.checks.state, 'failure')
+  const posted = mounted.posts.filter((p) => p.event === 'batch.item').map((p) => p.payload as { id: string; index: number })
+  assert.deepEqual(posted.map((p) => p.id), ['b1', 'b1', 'b1'])
+  assert.deepEqual(posted.map((p) => p.index).sort(), [0, 1, 2])
+  // A second load within a minute answers from the cache; refresh asks gh again.
+  const before = w.runner.calls.length
+  await mounted.request('batch.load', { id: 'b1', prs: prs.slice(0, 1) })
+  assert.equal(w.runner.calls.length, before)
+  await mounted.request('batch.load', { id: 'b1', prs: prs.slice(0, 1), refresh: true })
+  assert.equal(w.runner.calls.length, before + 1)
+  await assert.rejects(mounted.request('batch.load', { id: '../x', prs }), hasCode('invalid_params'))
+  await mounted.deactivate()
+})
+
+test('batch.state starts from the pointer file and batch.save keeps the hub\'s edits', async () => {
+  const w = worker([])
+  const mounted = await w.mount()
+  const prs = [
+    { owner: 'octo', repo: 'demo', number: 7 },
+    { owner: 'acme', repo: 'web', number: 3 }
+  ]
+  assert.deepEqual(await mounted.request('batch.state', { id: 'b2', prs }), { prs, title: null })
+  // Malformed and repeated entries are dropped.
+  const saved = await mounted.request('batch.save', {
+    id: 'b2',
+    prs: [prs[1], { owner: 'acme', repo: 'web', number: 3 }, { owner: '-x', repo: 'y', number: 1 } as never],
+    title: '  Release 4.2  '
+  })
+  assert.deepEqual(saved, { prs: [prs[1]], title: 'Release 4.2' })
+  // The stored group wins over the pointer file from now on.
+  assert.deepEqual(await mounted.request('batch.state', { id: 'b2', prs }), { prs: [prs[1]], title: 'Release 4.2' })
+  await mounted.deactivate()
+})
+
+test('batch.chatSend gives the agent every PR of the group and the full diff of a mentioned one', async () => {
+  const webView = JSON.stringify({ ...(JSON.parse(VIEW_JSON) as Record<string, unknown>), number: 3, title: 'Web side of the API', url: 'https://github.com/acme/web/pull/3', headRefOid: 'fff0000aaa' })
+  const w = worker(
+    [
+      ...PR_ROUTES,
+      [/^gh pr view 3 --repo acme\/web --json /, webView],
+      [/^gh pr diff 3 --repo acme\/web$/, DIFF.replace(/src\/b\.ts/g, 'web/client.ts')],
+      ...gitRoutes()
+    ],
+    {
+      host: workspaceHost(),
+      script: (_child, emit, close) => {
+        for (const line of STREAM) emit(line)
+        close(0)
+      }
+    }
+  )
+  const mounted = await w.mount()
+  const prs = [
+    { owner: 'octo', repo: 'demo', number: 7 },
+    { owner: 'acme', repo: 'web', number: 3 }
+  ]
+  const sent = await mounted.request('batch.chatSend', {
+    id: 'b3',
+    prs,
+    text: '¿Son consistentes?',
+    attachments: [{ kind: 'file', path: 'acme/web#3' }, { kind: 'file', path: 'src/ignored.ts' }]
+  })
+  assert.equal(sent.key, 'chat:batch:b3')
+  assert.equal(sent.message.context, 'acme/web#3')
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  const child = w.spawner.children[0]
+  assert.equal(child.cwd, WS_PATH, 'runs in a local checkout of one of the repos')
+  assert.ok(child.args.some((a) => a.includes('a group of 2 related GitHub pull requests')), 'the system prompt is the group one')
+  assert.ok(child.input.includes('# Pull request group (2 PRs)'))
+  assert.ok(child.input.includes('## octo/demo#7: Add feature'))
+  assert.ok(child.input.includes('## acme/web#3: Web side of the API'))
+  assert.ok(child.input.includes('## Full diff of acme/web#3 (the user mentioned it)'))
+  assert.ok(!child.input.includes('## Full diff of octo/demo#7'))
+  assert.ok(!child.input.includes('src/ignored.ts'))
+  assert.ok(child.input.trim().endsWith('¿Son consistentes?'))
+
+  const history = await mounted.request('batch.chatHistory', { id: 'b3' })
+  assert.deepEqual(history.messages.map((m) => m.role), ['user', 'assistant'])
+  assert.equal(history.contextHeadOid, 'octo/demo#7@abc1234def,acme/web#3@fff0000aaa')
+  // A PR chat of the same PR is a different conversation.
+  assert.deepEqual((await mounted.request('chat.history', { repo: REPO, number: 7 })).messages, [])
+  await mounted.request('batch.chatClear', { id: 'b3' })
+  assert.deepEqual((await mounted.request('batch.chatHistory', { id: 'b3' })).messages, [])
+  await mounted.deactivate()
+})

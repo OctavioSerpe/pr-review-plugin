@@ -1001,6 +1001,54 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .agent-switch::before, .agent-switch::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .agent-switch-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 85%; }
 .launch-who { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+/* ---------------- Batch Hub ---------------- */
+.bh-root, .bh-pr { height: 100vh; }
+.bh-top { gap: 10px; }
+.bh-mark { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: color-mix(in srgb, var(--primary) 14%, var(--bg)); color: var(--primary); flex: none; }
+button.bh-title { border: 0; background: transparent; padding: 2px 6px; margin-left: -6px; border-radius: 6px; cursor: text; text-align: left; color: var(--fg); }
+button.bh-title:hover { background: var(--surface-2); }
+.bh-title-input { height: 26px; width: min(360px, 40vw); font-weight: 560; }
+.bh-title-slot { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.bh-status, .bh-top-actions, .bh-tabs { display: flex; align-items: center; gap: 8px; flex: none; }
+.bh-top-actions { gap: 6px; }
+.bh-counters { display: flex; align-items: center; gap: 5px; flex: none; }
+.bh-counters .badge b { font-weight: 650; color: var(--fg); margin-left: 1px; }
+.badge.state-open-soft { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, transparent); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.badge.state-merged-soft { color: var(--purple); border-color: color-mix(in srgb, var(--purple) 30%, transparent); background: color-mix(in srgb, var(--purple) 8%, transparent); }
+.bh-nav { gap: 8px 10px; }
+.bh-repos { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.bh-search { flex: 0 1 260px; }
+.bh-search .input { height: 28px; }
+.repo-chip { --rc: hsl(var(--rh, 220) 55% 42%); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font-family: var(--mono); font-size: 11px; font-weight: 500; white-space: nowrap; flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--rc); background: color-mix(in srgb, var(--rc) 11%, var(--bg)); border: 1px solid color-mix(in srgb, var(--rc) 22%, transparent); }
+:root[data-theme="dark"] .repo-chip { --rc: hsl(var(--rh, 220) 70% 70%); }
+button.repo-chip { cursor: pointer; }
+button.repo-chip:hover { border-color: color-mix(in srgb, var(--rc) 45%, transparent); }
+button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: transparent; }
+.bh-wrap { max-width: 1180px; margin: 0 auto; padding: 14px 18px 60px; display: flex; flex-direction: column; gap: 12px; }
+.bh-add .input { height: 34px; }
+.bh-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.bh-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; min-height: 52px; border-bottom: 1px solid var(--line); position: relative; cursor: pointer; transition: background-color .1s; }
+.bh-row:last-child { border-bottom: 0; }
+.bh-row:hover, .bh-row:focus-visible { background: var(--surface); outline: none; }
+.bh-row.loading, .bh-row.error { cursor: default; }
+.bh-row.error { background: color-mix(in srgb, var(--red) 4%, var(--bg)); }
+.bh-num { font-size: 11.5px; color: var(--muted-fg); flex: none; width: 42px; }
+.bh-row > .repo-chip { width: 96px; justify-content: center; }
+.bh-row.error .bh-title-text { font-weight: 450; }
+.bh-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bh-text .skeleton { margin: 3px 0; }
+.bh-title-text { font-weight: 520; }
+.bh-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted-fg); min-width: 0; }
+.bh-meta .avatar { font-size: 8px; }
+.bh-badges { display: flex; align-items: center; gap: 4px; flex: none; }
+.bh-sk-dot { width: 15px; height: 15px; border-radius: 50%; margin: 0; flex: none; }
+.bh-actions { display: flex; gap: 1px; flex: none; opacity: 0; transition: opacity .1s; }
+.bh-row:hover .bh-actions, .bh-row:focus-within .bh-actions, .bh-row.error .bh-actions { opacity: 1; }
+.bh-remove:hover { color: var(--red); }
+.prv.compact .bh-badges .badge:not(:first-child), .prv.compact .bh-row .stat { display: none; }
+@media (max-width: 1100px) { .bh-row .stat { display: none; } }
+.crumb { color: var(--muted-fg); }
+.crumb:hover { color: var(--fg); }
 `
 
 export function injectStyles(): void {

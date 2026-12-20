@@ -1,5 +1,21 @@
 import { assert, test } from 'orca/testing'
-import { chatKey, findPrRef, parsePointer, parsePrUrl, parseRepoSlug, pointerFileName, repoSlug } from './keys.ts'
+import {
+  batchChatKey,
+  batchFileName,
+  batchIdFor,
+  batchKey,
+  chatKey,
+  cleanBatchPrs,
+  extractPrRefs,
+  findPrRef,
+  MAX_BATCH_PRS,
+  parseAnyPointer,
+  parsePointer,
+  parsePrUrl,
+  parseRepoSlug,
+  pointerFileName,
+  repoSlug
+} from './keys.ts'
 
 test('reads repo slugs from names, remotes and URLs', () => {
   const gh = { host: 'github.com', owner: 'octo', repo: 'demo' }
@@ -91,4 +107,86 @@ test('findPrRef answers null without a PR link', () => {
   ]) {
     assert.equal(findPrRef(text), null, text)
   }
+})
+
+const labels = (text: string) => extractPrRefs(text).map((r) => `${repoSlug(r.ref)}#${r.number}`)
+
+test('extractPrRefs finds every PR link and owner/repo#n, in order', () => {
+  assert.deepEqual(
+    labels('https://github.com/octo/demo/pull/7 https://github.com/acme/web/pull/12/files#diff-1 and octo/api#3'),
+    ['octo/demo#7', 'acme/web#12', 'octo/api#3']
+  )
+  // Short refs before links keep their place.
+  assert.deepEqual(labels('first octo/api#3, then https://github.com/octo/demo/pull/7'), ['octo/api#3', 'octo/demo#7'])
+  assert.deepEqual(labels('https://github.acme.io/team/api/pull/5'), ['github.acme.io/team/api#5'])
+  assert.deepEqual(labels(''), [])
+  assert.deepEqual(labels('nothing here, see https://github.com/octo/demo/issues/3'), [])
+})
+
+test('extractPrRefs reads a multiline Slack message and drops exact repeats', () => {
+  const slack = [
+    'Can someone review these before the release? :pray:',
+    '1. <https://github.com/octo/demo/pull/7|octo/demo#7> — API',
+    '2. https://github.com/acme/web/pull/12',
+    '   (same as acme/web#12, and https://github.com/acme/web/pull/12/commits/abc1234)',
+    '3. octo/demo#9',
+    '4. <https://github.com/octo/demo/pull/7>'
+  ].join('\n')
+  assert.deepEqual(labels(slack), ['octo/demo#7', 'acme/web#12', 'octo/demo#9'])
+  // Different numbers or repos are not repeats; case is not a difference.
+  assert.deepEqual(labels('octo/demo#7 Octo/Demo#7 octo/demo#70 octo/demo2#7'), ['octo/demo#7', 'octo/demo#70', 'octo/demo2#7'])
+})
+
+test('extractPrRefs stops at the group limit', () => {
+  const many = Array.from({ length: MAX_BATCH_PRS + 20 }, (_, i) => `octo/demo#${i + 1}`).join(' ')
+  assert.equal(extractPrRefs(many).length, MAX_BATCH_PRS)
+})
+
+test('.pr-review.json: single PR pointers read as before 0.4.0, batch pointers read as groups', () => {
+  const old = '{"kind":"orca-pr-review","version":1,"repo":"octo/demo","number":12,"title":"Fix"}'
+  assert.deepEqual(parsePointer(old), { kind: 'orca-pr-review', version: 1, repo: 'octo/demo', number: 12, title: 'Fix' })
+  assert.deepEqual(parseAnyPointer(old), { type: 'pr', kind: 'orca-pr-review', version: 1, repo: 'octo/demo', number: 12, title: 'Fix' })
+  const batch = JSON.stringify({
+    version: 1,
+    kind: 'batch',
+    id: 'b123',
+    title: ' Release ',
+    prs: [
+      { owner: 'octo', repo: 'demo', number: 7 },
+      { owner: 'acme', repo: 'web', number: 12, host: 'github.acme.io' },
+      { owner: 'octo', repo: 'demo', number: 7 },
+      { owner: 'bad owner', repo: 'x', number: 1 },
+      { owner: 'octo', repo: 'demo', number: 0 }
+    ]
+  })
+  assert.deepEqual(parseAnyPointer(batch), {
+    type: 'batch',
+    version: 1,
+    kind: 'batch',
+    id: 'b123',
+    title: 'Release',
+    prs: [
+      { owner: 'octo', repo: 'demo', number: 7 },
+      { owner: 'acme', repo: 'web', number: 12, host: 'github.acme.io' }
+    ]
+  })
+  // A batch file is not a single PR, and junk is neither.
+  assert.equal(parsePointer(batch), null)
+  assert.equal(parseAnyPointer('{"kind":"batch","id":"../x","prs":[]}'), null)
+  assert.equal(parseAnyPointer('{"kind":"other"}'), null)
+  assert.equal(parseAnyPointer('not json'), null)
+})
+
+test('batch ids, file names and storage keys', () => {
+  const prs = cleanBatchPrs([
+    { owner: 'octo', repo: 'demo', number: 7 },
+    { owner: 'acme', repo: 'web', number: 12 }
+  ])
+  const id = batchIdFor(prs)
+  assert.match(id, /^b[0-9a-f]{16}$/)
+  assert.equal(batchIdFor(cleanBatchPrs([{ owner: 'Octo', repo: 'Demo', number: 7 }, { owner: 'acme', repo: 'web', number: 12 }])), id)
+  assert.notEqual(batchIdFor([...prs].reverse()), id)
+  assert.equal(batchFileName(id), `batch-${id}.pr-review.json`)
+  assert.equal(batchKey(id), `batch:${id}`)
+  assert.equal(batchChatKey(id), `chat:batch:${id}`)
 })
