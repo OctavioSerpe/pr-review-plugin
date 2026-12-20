@@ -10,6 +10,17 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 **English & Spanish UI (follows Orca's language automatically):** Spanish when Orca is in Spanish, English otherwise. The screenshots show a made-up repository and people.
 
+### At a glance
+
+- **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
+- **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
+- **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
+- **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
+- **Squash, merge or rebase** with an editable commit message.
+- **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context.
+- **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
+- **Dark, Light and Auto** themes, and an **English & Spanish** UI.
+
 ## Unified Multi-Agent Chat & Model/Effort Switcher (`Cmd+J` / `Cmd+.`)
 
 ![Agent chat with answers from Claude and Codex, the agent, model and effort picker open, and file and line chips in the input](assets/screenshot-agent-switcher.png)
@@ -40,16 +51,16 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - A "Reviewed" checkbox per file and a progress bar that are saved between sessions.
 - A commit picker to review one commit at a time.
 
-## Cmd+Click Go to Definition (Side Peek)
+## Recursive `Cmd+Click` Go to Definition (Side Peek)
 
-![Dark unified diff with take underlined after Cmd+Click, and the Go to Definition peek listing 4 matches with the method's code](assets/screenshot-diff-dark.png)
+![Dark diff with take underlined under Cmd, next to the Go to Definition peek with three tabs, back and forward, the TokenBucket code with its line marked, Expand 30 lines, Full file, Open in Orca and Ask agent](assets/screenshot-go-to-definition.png)
 
-- Hold `Cmd` (`Ctrl` on Windows and Linux) over a diff and symbols underline. Click one to peek its definition in the right pane, in a tab next to the agent chat.
-- PR Review looks in your local checkout first. It follows imports, `require`, relative paths and tsconfig `paths`, and ranks declarations above usages. Without a checkout, it searches the PR's files and GitHub.
-- When there are several matches, pick one from the list (or with the arrow keys). Each shows the file, the line and highlighted code with that line marked.
-- **Expand 30 lines** above or below, or show the **Full file**, without leaving the peek (from your checkout, or from GitHub at the PR's commit).
-- `Cmd`+Click a name inside the peek too: its definition opens in a new tab, so you can follow `A → B → C` and keep every step open. Close tabs with `×` (or a middle click), and go **Back** / **Forward** with the arrows or `Alt+←` / `Alt+→`.
-- **Open in Orca** shows the workspace and opens the file there. **Ask agent** switches to the chat with the definition attached. `Esc` closes the definition tab on screen and keeps the chat.
+- Hold `Cmd` (`Ctrl` on Windows and Linux) over a diff and names underline. Click one to peek its definition in the right pane, next to the agent chat.
+- **Recursive, in tabs:** `Cmd`+Click a name inside the peek too. Its definition opens in a new tab, so you can follow `A → B → C` and keep every step open. Each tab shows the file icon and the symbol; close it with `×`, a middle click or `Esc`.
+- **History:** go **Back** / **Forward** through the tabs you visited with `←` / `→`, `Alt+←` / `Alt+→` or the mouse's back and forward buttons.
+- **Read more without leaving:** **Expand 30 lines** above (`↑`) or below (`↓`), or show the **Full file**, from your checkout or from GitHub at the PR's commit. Highlighted code keeps the definition's line marked.
+- PR Review looks in your local checkout first. It follows imports, `require`, relative paths and tsconfig `paths`, and ranks declarations above usages. Without a checkout, it searches the PR's files and GitHub. When there are several matches, pick one from the list (or with the arrow keys).
+- **Open in Orca** shows the workspace and opens the file in an editor tab. **Ask agent** switches to the chat with the definition attached.
 
 ## Multi-Line Comments & Code Suggestions
 
@@ -75,7 +86,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 ![Dark PR overview with a Markdown description and an inline load-test chart, and a side rail with status, reviewers, checks and changed files](assets/screenshot-overview-dark.png)
 
 - The description as safe Markdown, with the commits and activity below it.
-- **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
+- **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place, private GitHub attachments (`github.com/user-attachments/...`) included. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
 - Click a commit to open its diff, or expand it to read the full message.
 - A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
 - Changed files grouped as implementation, tests and docs.

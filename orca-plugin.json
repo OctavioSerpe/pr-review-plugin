@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.3.1",
-  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images and image diff previews, Cmd/Ctrl+Click Go to Definition in a side peek, inline and multi-line comments with suggestions, reviews, merges, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR, and quick actions to open a copied PR link or the current branch's PR. English & Spanish UI (follows Orca's language automatically).",
+  "version": "0.3.2",
+  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, and quick actions to open a copied PR link or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
     "url": "https://github.com/OctavioSerpe"
@@ -24,9 +24,9 @@
       "theme": "dark"
     },
     {
-      "path": "assets/screenshot-diff-dark.png",
-      "alt": "Dark unified diff with take underlined after Cmd+Click, and the Go to Definition peek: 4 matches, the method's code, Open in Orca and Ask agent.",
-      "caption": "Cmd/Ctrl+Click a symbol to peek its definition beside the diff.",
+      "path": "assets/screenshot-go-to-definition.png",
+      "alt": "Dark diff with take underlined under Cmd, and the Go to Definition peek: three tabs, back and forward, TokenBucket code, Expand, Full file and Open in Orca.",
+      "caption": "Cmd/Ctrl+Click through definitions in tabs, expand the code or open the file in Orca.",
       "theme": "dark"
     },
     {

@@ -815,7 +815,8 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .pane-tabs > .pane-tab { flex: none; }
 .pane-tabs-defs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; margin-bottom: -1px; padding-bottom: 1px; }
 .pane-tabs-defs::-webkit-scrollbar { display: none; }
-.pane-tab.def { flex: none; max-width: 170px; padding: 0 4px 0 9px; gap: 5px; margin-bottom: -1px; }
+/* tabs shrink (with an ellipsis) before the strip scrolls */
+.pane-tab.def { flex: 0 1 auto; min-width: 74px; max-width: 170px; padding: 0 4px 0 9px; gap: 5px; margin-bottom: -1px; }
 .pane-tab.def .mono { min-width: 0; }
 .pane-tab.def .spinner.sm { width: 11px; height: 11px; flex: none; }
 .pane-tab.def:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
