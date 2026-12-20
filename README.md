@@ -2,6 +2,24 @@
 
 Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every PR.
 
+![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat with its agent, model and effort picker open](assets/cover.png)
+
+## Screenshots
+
+**Diff:** split view with syntax and word-level highlights, a selected line range with an inline comment, and the agent chat explaining a race condition in the change.
+
+![Split diff in dark mode with a selected line range, an inline comment and the agent chat](assets/screenshot-diff-dark.png)
+
+**Overview:** the description, commits and activity, with status, reviewers, checks and changed files on the side.
+
+![PR overview in dark mode with the description, commits and a side rail with status, reviewers, checks and files](assets/screenshot-overview-dark.png)
+
+**Light mode:** a review thread in the diff, and an agent that answers with code.
+
+![Split diff in light mode with an inline review thread and the agent chat proposing a fix and a test](assets/screenshot-diff-light.png)
+
+The screenshots show a made-up repository and people.
+
 ## Features
 
 - **PR list panel:** a sidebar that follows the repository of the focused workspace. You can also pick one of your Orca projects or paste any `owner/repo` or PR URL. It has Open / Drafts / Closed filters and search. A PR opens in its own tab or inside the panel.
@@ -108,6 +126,7 @@ orca plugin dev watch .        # load into Orca and reload on save
 | `src/ui/*` | DOM UI: PR list, PR view, diff, chat, agent picker, Markdown, highlighter, theme and styles. |
 | `src/shared/*` | Diff parser and repo/PR keys, shared by the worker and the frames. |
 | `src/protocol.ts` | Request and event types shared by the worker and the frames. |
+| `assets/*` | Icon, cover and screenshots for the plugin page. |
 
 ## License
 
