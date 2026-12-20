@@ -47,7 +47,9 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - Hold `Cmd` (`Ctrl` on Windows and Linux) over a diff and symbols underline. Click one to peek its definition in the right pane, in a tab next to the agent chat.
 - PR Review looks in your local checkout first. It follows imports, `require`, relative paths and tsconfig `paths`, and ranks declarations above usages. Without a checkout, it searches the PR's files and GitHub.
 - When there are several matches, pick one from the list (or with the arrow keys). Each shows the file, the line and highlighted code with that line marked.
-- **Open in Orca** opens the file in your workspace. **Ask agent** switches to the chat with the definition attached. `Esc` closes the peek and keeps the chat.
+- **Expand 30 lines** above or below, or show the **Full file**, without leaving the peek (from your checkout, or from GitHub at the PR's commit).
+- `Cmd`+Click a name inside the peek too: its definition opens in a new tab, so you can follow `A → B → C` and keep every step open. Close tabs with `×` (or a middle click), and go **Back** / **Forward** with the arrows or `Alt+←` / `Alt+→`.
+- **Open in Orca** shows the workspace and opens the file there. **Ask agent** switches to the chat with the definition attached. `Esc` closes the definition tab on screen and keeps the chat.
 
 ## Multi-Line Comments & Code Suggestions
 
@@ -108,9 +110,10 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 | ⌘/Ctrl + J | Open or close the agent chat in a PR tab |
 | ⌘/Ctrl + . | Open the agent / model / effort picker from the chat input |
 | `@` in the chat input | Attach a PR file |
-| ⌘/Ctrl + Click on a symbol in a diff | Go to Definition in a side peek |
+| ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
+| Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
 | ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
-| Esc | Close a popover, the image lightbox or the definition peek, or cancel an inline comment |
+| Esc | Close a popover, the image lightbox or the definition tab on screen, or cancel an inline comment |
 
 ## How It Works (Local & Private)
 

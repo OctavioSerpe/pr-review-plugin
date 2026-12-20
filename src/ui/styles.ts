@@ -11,6 +11,8 @@ const CSS = String.raw`
   --card-fg: var(--orca-card-foreground, var(--fg));
   --pop: var(--orca-popover, var(--card));
   --pop-fg: var(--orca-popover-foreground, var(--fg));
+  /* an opaque color under popovers: a theme whose popover color has alpha still paints solid */
+  --pop-base: #ffffff;
   --muted: var(--orca-muted, #f4f5f7);
   --muted-fg: var(--orca-muted-foreground, #6b6f76);
   --accent: var(--orca-accent, #eeeff2);
@@ -121,6 +123,7 @@ const CSS = String.raw`
   --fi-py-b: #dba514;
 }
 :root[data-theme="dark"] {
+  --pop-base: #17181b;
   --surface: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
   --surface-2: color-mix(in srgb, var(--fg) 5%, var(--bg));
   --surface-3: color-mix(in srgb, var(--fg) 8%, var(--bg));
@@ -219,6 +222,7 @@ const CSS = String.raw`
   --card-fg: #1b1d22;
   --pop: #ffffff;
   --pop-fg: #1b1d22;
+  --pop-base: #ffffff;
   --muted: #f1f3f5;
   --muted-fg: #6b6f76;
   --accent: #f1f3f5;
@@ -237,6 +241,7 @@ const CSS = String.raw`
   --card-fg: #eeeff1;
   --pop: #1a1b1e;
   --pop-fg: #eeeff1;
+  --pop-base: #1a1b1e;
   --muted: #1c1d20;
   --muted-fg: #8f939b;
   --accent: #222327;
@@ -396,7 +401,9 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .toast-text { flex: 1; min-width: 0; }
 .toast-success .icon:first-child { color: var(--green); }
 .toast-error .icon:first-child { color: var(--red); }
-@keyframes pop-in { from { transform: translateY(4px); opacity: 0; } to { transform: none; opacity: 1; } }
+/* Floating surfaces slide in but never fade: a first frame (or a screenshot) is never see-through. */
+@keyframes pop-in { from { transform: translateY(4px); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .pop, .ap-pop, .mention-menu, .toast { animation: none !important; } }
 .empty { padding: 32px 16px; text-align: center; color: var(--muted-fg); }
 .empty .icon { color: var(--muted-fg); margin-bottom: 6px; }
 .error-box { margin: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 7%, var(--bg)); border-radius: 8px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
@@ -462,7 +469,7 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .pop-anchor { position: relative; display: inline-flex; }
 .pop {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: min(420px, calc(100vw - 24px));
-  background: var(--pop); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px;
+  background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px;
   box-shadow: var(--shadow); padding: 14px; animation: pop-in .12s ease-out; text-align: left; font-weight: 400;
 }
 .pop h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; }
@@ -803,11 +810,24 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .pane-tab:hover { color: var(--fg); }
 .pane-tab.on { color: var(--fg); background: var(--surface); border-color: var(--line); font-weight: 560; }
 .pane-tab .mono { font-size: 11.5px; }
-.pane-tab-x { margin: 0 0 4px auto; }
+.pane-tab-x { margin: 0 0 4px auto; flex: none; }
+/* definition tabs: closable, scroll sideways when there are many */
+.pane-tabs > .pane-tab { flex: none; }
+.pane-tabs-defs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; margin-bottom: -1px; padding-bottom: 1px; }
+.pane-tabs-defs::-webkit-scrollbar { display: none; }
+.pane-tab.def { flex: none; max-width: 170px; padding: 0 4px 0 9px; gap: 5px; margin-bottom: -1px; }
+.pane-tab.def .mono { min-width: 0; }
+.pane-tab.def .spinner.sm { width: 11px; height: 11px; flex: none; }
+.pane-tab.def:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.pane-tab-close { all: unset; box-sizing: border-box; width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted-fg); opacity: 0; cursor: pointer; transition: opacity .1s, background-color .1s; }
+.pane-tab.def:hover .pane-tab-close, .pane-tab.def.on .pane-tab-close, .pane-tab-close:focus-visible { opacity: 1; }
+.pane-tab-close:hover { background: var(--surface-3); color: var(--fg); }
 .menu-hint { display: flex; align-items: flex-start; gap: 7px; padding: 6px 10px 5px; font-size: 11.5px; line-height: 1.4; color: var(--muted-fg); max-width: 240px; }
 .menu-hint .icon { margin-top: 2px; flex: none; }
 .defv { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
-.defv-head { flex: none; height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); color: var(--muted-fg); }
+.defv-head { flex: none; height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 8px; border-bottom: 1px solid var(--line); color: var(--muted-fg); }
+.defv-nav { display: inline-flex; gap: 1px; margin-right: 2px; flex: none; }
+.defv-nav .icon-btn:disabled { opacity: .35; cursor: default; }
 .defv-sym { font-weight: 600; font-size: 13px; color: var(--fg); min-width: 0; }
 .defv-kind { flex: none; font-size: 10.5px; font-weight: 560; letter-spacing: .02em; padding: 1px 7px; border-radius: 999px; color: var(--purple); background: color-mix(in srgb, var(--purple) 12%, transparent); }
 .defv-kind.sm { font-size: 10px; padding: 0 6px; }
@@ -826,6 +846,18 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .defv-path { font-family: var(--mono); font-size: 12px; font-weight: 500; min-width: 0; }
 .defv-line { font-family: var(--mono); font-size: 12px; color: var(--muted-fg); flex: none; margin-left: -7px; }
 .defv-code { font-family: var(--mono); font-size: 12px; line-height: 20px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 6px 0; overflow: auto; flex: none; }
+/* code with Expand ↑ / ↓ and Full file, as Linear's diff separators */
+.defv-codebox { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--bg); flex: none; }
+.defv-codebox .defv-code { border: 0; border-radius: 0; }
+.defv-expand-bar { display: flex; align-items: center; gap: 6px; padding: 2px 6px; background: var(--hunk-bg); color: var(--muted-fg); }
+.defv-expand-bar.top { border-bottom: 1px solid var(--line); }
+.defv-expand-bar.bottom { border-top: 1px solid var(--line); }
+.defv-expand { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; color: var(--muted-fg); cursor: pointer; white-space: nowrap; }
+.defv-expand:hover:not(:disabled) { background: var(--surface-3); color: var(--fg); }
+.defv-expand:disabled { opacity: .5; cursor: default; }
+.defv-expand:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.defv-file-note { display: flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 11.5px; color: var(--muted-fg); border-top: 1px solid var(--line); }
+.defv-file-note.err { color: var(--red); }
 .defv-ln { display: flex; }
 .defv-ln.hit { background: color-mix(in srgb, var(--primary) 13%, transparent); box-shadow: inset 2px 0 0 var(--primary); }
 .defv-n { width: 40px; flex: none; text-align: right; padding-right: 12px; color: var(--muted-fg); opacity: .7; user-select: none; }
@@ -836,7 +868,7 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .defv-empty { text-align: center; padding: 28px 12px; color: var(--muted-fg); display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .defv-empty-title { font-size: 13.5px; font-weight: 560; color: var(--fg); }
 ::highlight(prr-def) { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 2px; color: var(--t-fn); }
-.file-body.def-armed .tx { cursor: pointer; }
+.file-body.def-armed .tx, .defv-code.def-armed .defv-c { cursor: pointer; }
 .chat-head { flex: none; height: 42px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); }
 .chat-title { font-weight: 600; font-size: 13px; letter-spacing: -0.005em; display: inline-flex; align-items: center; gap: 8px; }
 .agent-mark { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #8b5cf6, #5e6ad2); flex: none; }
@@ -859,7 +891,7 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .chip:hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg) 20%, var(--bg)); }
 .chip:hover:not(:disabled) { background: var(--surface-2); }
 .chip:disabled { opacity: .5; cursor: default; }
-.chat-foot { flex: none; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-foot { flex: none; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; position: relative; z-index: 20; }
 .chat-box { position: relative; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg); padding: 8px 8px 6px 10px; transition: border-color .12s, box-shadow .12s; box-shadow: var(--shadow-xs); }
 .chat-box:focus-within { border-color: color-mix(in srgb, var(--ring) 60%, var(--line-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 12%, transparent); }
 .chat-textarea { width: 100%; border: 0; outline: 0; background: transparent; resize: none; min-height: 22px; max-height: 220px; line-height: 1.5; padding: 2px 0; display: block; color: var(--fg); }
@@ -872,7 +904,7 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ctx-chip.static { padding-right: 6px; font-family: var(--mono); font-size: 10.5px; }
 .ctx-x { width: 16px; height: 16px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-fg); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; flex: none; }
 .ctx-x:hover { background: var(--surface-3); color: var(--fg); }
-.mention-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30; background: var(--pop); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); max-height: 300px; overflow: auto; padding: 4px; animation: pop-in .1s ease-out; }
+.mention-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30; background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); max-height: 300px; overflow: auto; padding: 4px; animation: pop-in .1s ease-out; }
 .mention-head { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted-fg); padding: 4px 8px 6px; }
 .mention-empty { padding: 8px; font-size: 12px; color: var(--muted-fg); }
 .mention-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; background: transparent; border-radius: 6px; text-align: left; cursor: pointer; font-size: 12.5px; color: var(--pop-fg); min-width: 0; }
@@ -898,7 +930,12 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-t-chev { color: var(--muted-fg); opacity: .65; flex: none; margin-left: -1px; transition: transform .15s; }
 .ap-trigger.open .ap-t-chev { transform: rotate(180deg); }
 
-.ap-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40; width: min(400px, 100%); max-height: var(--ap-max, 400px); display: flex; flex-direction: column; background: var(--pop); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; animation: pop-in .12s ease-out; }
+/* The picker sits above the input box (and the quick chips over it): its own stacking layer,
+   an opaque background and no fade, so nothing from the chat ever shows through or on top. */
+.ap-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 1000; isolation: isolate; opacity: 1; width: min(400px, 100%); max-height: var(--ap-max, 400px); display: flex; flex-direction: column; background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; animation: pop-in .12s ease-out; }
+.ap-pop[hidden] { display: none; }
+/* the quick chips sit right behind the open picker: hide them (keeping their room) so no edge peeks out */
+.chat-foot:has(.ap-pop:not([hidden])) .chips.quick { visibility: hidden; }
 .ap-search { display: flex; align-items: center; gap: 9px; height: 42px; padding: 0 12px; border-bottom: 1px solid var(--line); flex: none; }
 .ap-search-ico { color: var(--muted-fg); }
 .ap-search-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 13px; padding: 0; }

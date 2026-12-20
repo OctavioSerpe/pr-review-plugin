@@ -332,7 +332,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         })
       ).catch(() => null)
       if (remote && remote.matches.length && (remote.declared || !local?.matches.length)) {
-        return { symbol: req.symbol, matches: remote.matches, workspaceId, source: 'remote' }
+        return { symbol: req.symbol, matches: remote.matches, workspaceId, source: 'remote', sha }
       }
     }
     if (local?.matches.length) return { symbol: req.symbol, matches: local.matches, workspaceId, source: 'local' }
@@ -649,12 +649,32 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       if (!(await new LocalSource(row.path, { run: deps.run, rg }).exists(input.path))) {
         fail('not_found', t('w.fileNotLocal', { path: input.path }))
       }
-      try {
-        await orca.host.call('editor.open', { workspaceId: row.id, path: input.path })
-      } catch {
-        await orca.host.call('editor.open', { workspaceId: row.id, path: `${row.path.replace(/\/+$/, '')}/${input.path}` })
-      }
+      // `editor.open` only opens the tab: a workspace that is not the one on screen (the PR's
+      // checkout is often another worktree) must be shown first, or the tab opens out of sight.
+      const focused = await repos.focused().catch(() => null)
+      if (focused?.id !== row.id) await orca.host.call('workspace.open', { workspaceId: row.id }).catch(() => undefined)
+      // Orca takes only a path relative to the workspace (an absolute one is refused).
+      await orca.host.call('editor.open', { workspaceId: row.id, path: input.path })
       return { opened: true }
+    }),
+
+    orca.panels.handle('code.file', async (input, { signal }) => {
+      const ref = refOf(input)
+      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', t('w.badFile'))
+      let text: string | null
+      if (input.workspaceId !== undefined && input.workspaceId !== null && input.workspaceId !== '') {
+        if (typeof input.workspaceId !== 'string') fail('invalid_params', t('w.noWorkspaceFile'))
+        // Same rule as code.open: only a listed local workspace, only a file inside it.
+        const row = (await repos.listWorkspaces()).find((r) => r.id === input.workspaceId)
+        if (!row || !isLocal(row)) fail('not_found', t('w.noWorkspaceFile'))
+        text = await new LocalSource(row.path, { run: deps.run, rg }).read(input.path)
+        if (text === null) fail('not_found', t('w.fileNotLocal', { path: input.path }))
+      } else {
+        const sha = shaOf(input.sha)
+        if (!sha) fail('invalid_params', t('w.badCommit'))
+        text = await github.fileAt(ref, input.path, sha, signal)
+      }
+      return text.length > FILE_MAX_CHARS ? { text: text.slice(0, FILE_MAX_CHARS), truncated: true } : { text, truncated: false }
     }),
 
     orca.panels.handle('pr.merge', async (input) => {

@@ -184,12 +184,10 @@ export class PrView {
   private chatPane: HTMLElement
   private paneTabs: HTMLElement
   private defView: DefinitionView
-  /** Which tab of the right pane shows, and whether a definition is open in it. */
+  /** Which tab of the right pane shows: the agent, or the definition peek's active tab. */
   private paneTab: 'agent' | 'definition' = 'agent'
-  private defOpen = false
   /** The pane was closed before the definition opened it: closing the definition closes it. */
   private defOpenedPane = false
-  private defSeq = 0
   private imageCache = new Map<string, Promise<ImagePayload>>()
   private resizer: HTMLElement
   private filesMain: HTMLElement | null = null
@@ -228,13 +226,35 @@ export class PrView {
     })
     this.paneTabs = h('div', { class: 'pane-tabs', role: 'tablist', hidden: true })
     this.defView = new DefinitionView({
+      lookup: (req) =>
+        request(
+          'code.definition',
+          {
+            repo: this.opts.repo,
+            number: this.opts.number,
+            path: req.path,
+            symbol: req.symbol,
+            lineText: req.lineText,
+            side: req.side ?? 'RIGHT',
+            ...(this.pr?.headRefOid ? { headOid: this.pr.headRefOid } : {}),
+            ...(this.commit ? { commit: this.commit } : {})
+          },
+          { timeoutMs: 45_000 }
+        ),
+      file: (req) =>
+        request(
+          'code.file',
+          { repo: this.opts.repo, path: req.path, ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}), ...(req.sha ? { sha: req.sha } : {}) },
+          { timeoutMs: 60_000 }
+        ),
       open: (workspaceId, path) => this.openInOrca(workspaceId, path),
       ask: (att) => {
         this.paneTab = 'agent'
         this.renderPane()
         this.chat.attach(att)
       },
-      close: () => this.closeDefinition()
+      close: () => this.closeDefinition(),
+      changed: () => this.renderPane()
     })
     this.defView.el.hidden = true
     this.chatPane.append(this.paneTabs, this.chat.el, this.defView.el)
@@ -679,7 +699,7 @@ export class PrView {
     this.prefs.chatOpen = open
     if (!open && this.defOpen) {
       // Closing the pane drops the definition peek; the chat keeps its state.
-      this.defOpen = false
+      this.defView.clear()
       this.defOpenedPane = false
       this.paneTab = 'agent'
       this.renderPane()
@@ -720,71 +740,101 @@ export class PrView {
       this.paneTabs.replaceChildren()
       return
     }
-    const tab = (id: 'agent' | 'definition', ...children: (Node | string)[]) =>
-      h(
-        'button',
+    const agentTab = h(
+      'button',
+      {
+        class: `pane-tab${this.paneTab === 'agent' ? ' on' : ''}`,
+        role: 'tab',
+        'aria-selected': this.paneTab === 'agent' ? 'true' : 'false',
+        onClick: () => {
+          if (this.paneTab === 'agent') return
+          this.paneTab = 'agent'
+          this.renderPane()
+          this.focusPane()
+        }
+      },
+      icon('agent', 13),
+      t('def.tabAgent')
+    )
+    const defTabs = this.defView.tabInfo().map((info) => {
+      const on = this.paneTab === 'definition' && info.active
+      return h(
+        'div',
         {
-          class: `pane-tab${this.paneTab === id ? ' on' : ''}`,
+          class: `pane-tab def${on ? ' on' : ''}`,
           role: 'tab',
-          'aria-selected': this.paneTab === id ? 'true' : 'false',
+          tabindex: '0',
+          'aria-selected': on ? 'true' : 'false',
+          title: info.path ? t('def.tabTitle', { symbol: info.symbol, path: `${info.path}:${info.line ?? ''}` }) : info.symbol,
           onClick: () => {
-            if (this.paneTab === id) return
-            this.paneTab = id
+            this.paneTab = 'definition'
+            this.defView.activate(info.id)
             this.renderPane()
             this.focusPane()
+          },
+          onKeyDown: (e: KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              ;(e.currentTarget as HTMLElement).click()
+            }
+          },
+          // Middle click closes a tab, as in a browser.
+          onAuxClick: (e: MouseEvent) => {
+            if (e.button === 1) {
+              e.preventDefault()
+              this.defView.closeTab(info.id)
+            }
           }
         },
-        ...children
+        info.loading ? h('span', { class: 'spinner sm' }) : info.path ? fileIcon(info.path, 13) : icon('braces', 13),
+        h('span', { class: 'mono ellipsis' }, info.symbol),
+        h(
+          'button',
+          {
+            class: 'pane-tab-close',
+            title: t('def.closeTab'),
+            'aria-label': t('def.closeTab'),
+            onClick: (e: Event) => {
+              e.stopPropagation()
+              this.defView.closeTab(info.id)
+            }
+          },
+          icon('x', 11)
+        )
       )
+    })
     this.paneTabs.replaceChildren(
-      tab('agent', icon('agent', 13), t('def.tabAgent')),
-      tab('definition', icon('braces', 13), h('span', { class: 'mono ellipsis' }, this.defView.symbol ?? t('def.tabDefinition'))),
+      agentTab,
+      h('div', { class: 'pane-tabs-defs' }, ...defTabs),
       h(
         'button',
-        { class: 'icon-btn sm pane-tab-x', title: t('def.closeEsc'), 'aria-label': t('def.closeDefinition'), onClick: () => this.closeDefinition() },
+        { class: 'icon-btn sm pane-tab-x', title: t('def.closeAll'), 'aria-label': t('def.closeAll'), onClick: () => this.closeDefinition() },
         icon('x', 12)
       )
     )
+    requestAnimationFrame(() => this.paneTabs.querySelector('.pane-tab.def.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   }
 
-  /** ⌘/Ctrl+Click in the diff: the definition opens in the right pane, next to the agent. */
+  /** Whether the definition peek has any tab open. */
+  private get defOpen(): boolean {
+    return this.defView.count > 0
+  }
+
+  /** ⌘/Ctrl+Click in the diff: the definition opens in a tab of the right pane, next to the agent. */
   private goToDefinition(click: DefinitionClick): void {
-    const seq = ++this.defSeq
     if (!this.prefs.chatOpen) {
       this.defOpenedPane = true
       this.toggleChat(true, false)
     }
-    this.defOpen = true
     this.paneTab = 'definition'
-    this.defView.loading(click.symbol)
+    this.defView.go({ path: click.path, symbol: click.symbol, lineText: click.lineText, side: click.side })
     this.renderPane()
     this.defView.focus()
-    request(
-      'code.definition',
-      {
-        repo: this.opts.repo,
-        number: this.opts.number,
-        path: click.path,
-        symbol: click.symbol,
-        lineText: click.lineText,
-        side: click.side,
-        ...(this.pr?.headRefOid ? { headOid: this.pr.headRefOid } : {}),
-        ...(this.commit ? { commit: this.commit } : {})
-      },
-      { timeoutMs: 45_000 }
-    )
-      .then((result) => {
-        if (seq === this.defSeq && this.defOpen) this.defView.show(result)
-      })
-      .catch((error) => {
-        if (seq === this.defSeq && this.defOpen) this.defView.failed(click.symbol, errorText(error))
-      })
   }
 
+  /** Closes every definition tab (also when the last one was closed on its own). */
   private closeDefinition(): void {
-    if (!this.defOpen) return
-    this.defSeq++
-    this.defOpen = false
+    if (this.defOpen) this.defView.clear()
     this.paneTab = 'agent'
     this.renderPane()
     if (this.defOpenedPane) {
@@ -859,8 +909,9 @@ export class PrView {
       return
     }
     if (e.key === 'Escape' && this.defOpen && this.paneTab === 'definition') {
+      // Esc closes the definition tab on screen; the last one closes the peek.
       e.preventDefault()
-      this.closeDefinition()
+      this.defView.closeActive()
       return
     }
     // ⌘/Ctrl+J toggles the agent from anywhere in the view.

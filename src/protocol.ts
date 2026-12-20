@@ -201,6 +201,8 @@ export interface DefinitionResult {
   /** The local workspace the matches came from, if any (for `code.open`). */
   workspaceId: string | null
   source: 'local' | 'remote' | 'none'
+  /** The commit remote matches were read at (for `code.file`); null for local ones. */
+  sha?: string | null
 }
 
 export interface InlineCommentInput {
@@ -364,8 +366,14 @@ declare module 'orca' {
       }
       output: DefinitionResult
     }
-    /** Opens a file of a local workspace in an Orca editor tab. */
+    /** Opens a file of a local workspace in an Orca editor tab, showing that workspace first. */
     'code.open': { input: { workspaceId: string; path: string }; output: { opened: boolean } }
+    /** A whole file for the definition peek's Expand / Full file: from a listed local workspace
+     *  (`workspaceId`), else from GitHub at `sha`. */
+    'code.file': {
+      input: { repo: string; path: string; workspaceId?: string; sha?: string }
+      output: { text: string; truncated: boolean }
+    }
     /** `gh pr merge`; answers the PR as GitHub reports it afterwards. */
     'pr.merge': {
       input: {

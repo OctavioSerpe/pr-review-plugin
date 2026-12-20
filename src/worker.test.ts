@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { assert, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
+import { assert, hostError, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
 import { intlLocale, lang, resolveLang, setLang, workerLocale } from './shared/i18n.ts'
 import { activateWith, diffPage, LOCALE_KEY, validAttachments } from './worker.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
@@ -668,6 +668,82 @@ test('code.open opens a file only inside a listed local workspace', async () => 
     await assert.rejects(mounted.request('code.open', { workspaceId: 'repo-9::/elsewhere', path: 'src/a.ts' }), hasCode('not_found'))
     await assert.rejects(mounted.request('code.open', { workspaceId: 'ssh-1::/srv/demo', path: 'src/a.ts' }), hasCode('not_found'))
     assert.equal(paramsOf(mounted.host, 'editor.open').length, 1)
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('code.open shows a workspace that is not on screen before opening the file in it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'a.ts'), 'export const a = 1\n')
+    const wsId = `repo-1::${dir}`
+    // Orca shows another workspace: the definition's checkout must come forward first.
+    const host = workspaceHost({ 'workspace.readContext': { workspaceId: 'repo-2::/Users/me/code/other', branch: 'main', displayName: 'other', terminals: [] }, 'workspace.open': { opened: true } }, dir, wsId)
+    const mounted = await worker(gitRoutes(dir), { host }).mount()
+    assert.deepEqual(await mounted.request('code.open', { workspaceId: wsId, path: 'src/a.ts' }), { opened: true })
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [{ workspaceId: wsId }])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: wsId, path: 'src/a.ts' }])
+    const order = mounted.host.calls.map((c: { method: string }) => c.method).filter((m: string) => m === 'workspace.open' || m === 'editor.open')
+    assert.deepEqual(order, ['workspace.open', 'editor.open'])
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('code.open sends Orca the workspace-relative path and reports when Orca refuses it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    await mkdir(path.join(dir, 'src', 'lib'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'lib', 'a.ts'), 'export const a = 1\n')
+    const wsId = `repo-1::${dir}`
+    let refuse = false
+    const host = workspaceHost(
+      {
+        'editor.open': () => {
+          if (refuse) throw hostError('action_failed', 'no window')
+          return { opened: true }
+        }
+      },
+      dir,
+      wsId
+    )
+    const mounted = await worker(gitRoutes(dir), { host }).mount()
+    assert.deepEqual(await mounted.request('code.open', { workspaceId: wsId, path: 'src/lib/a.ts' }), { opened: true })
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: wsId, path: 'src/lib/a.ts' }])
+    // Already on screen: no workspace switch.
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [])
+    refuse = true
+    await assert.rejects(mounted.request('code.open', { workspaceId: wsId, path: 'src/lib/a.ts' }))
+    assert.deepEqual(mounted.refusals, [])
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('code.file reads a whole file from a listed local workspace, else from GitHub at a commit', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'a.ts'), 'one\ntwo\nthree\n')
+    const wsId = `repo-1::${dir}`
+    const w = worker(
+      [...gitRoutes(dir), [/^gh api -H Accept: application\/vnd\.github\.raw repos\/octo\/demo\/contents\/src\/b\.ts\?ref=abc1234def$/, 'remote\n']],
+      { host: workspaceHost({}, dir, wsId) }
+    )
+    const mounted = await w.mount()
+    assert.deepEqual(await mounted.request('code.file', { repo: REPO, path: 'src/a.ts', workspaceId: wsId }), { text: 'one\ntwo\nthree\n', truncated: false })
+    assert.deepEqual(await mounted.request('code.file', { repo: REPO, path: 'src/b.ts', sha: 'abc1234def' }), { text: 'remote\n', truncated: false })
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: '../outside.ts', workspaceId: wsId }), hasCode('invalid_params'))
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: 'src/missing.ts', workspaceId: wsId }), hasCode('not_found'))
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: 'src/a.ts', workspaceId: 'ssh-1::/srv/demo' }), hasCode('not_found'))
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: 'src/a.ts', workspaceId: 'repo-9::/elsewhere' }), hasCode('not_found'))
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: 'src/b.ts', sha: 'main' }), hasCode('invalid_params'))
+    await assert.rejects(mounted.request('code.file', { repo: REPO, path: 'src/b.ts' }), hasCode('invalid_params'))
     await mounted.deactivate()
   } finally {
     await rm(dir, { recursive: true, force: true })

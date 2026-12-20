@@ -108,8 +108,11 @@ function highlights(): { registry: HighlightRegistry; Highlight: new (...ranges:
 
 function clearHover(): void {
   highlights()?.registry.delete(HIGHLIGHT)
-  document.querySelectorAll('.file-body.def-armed').forEach((el) => el.classList.remove('def-armed'))
+  document.querySelectorAll('.def-armed').forEach((el) => el.classList.remove('def-armed'))
 }
+
+/** Code cells: a diff line's text, or a line of the definition peek. */
+const CODE_CELL = '.tx, .defv-c'
 
 /** The identifier under the pointer in a code cell of `root`, with its text range. */
 function symbolAt(root: HTMLElement, x: number, y: number): { tx: HTMLElement; word: string; range: Range } | null {
@@ -129,7 +132,7 @@ function symbolAt(root: HTMLElement, x: number, y: number): { tx: HTMLElement; w
     offset = range?.startOffset ?? 0
   }
   if (!node || node.nodeType !== Node.TEXT_NODE) return null
-  const tx = node.parentElement?.closest('.tx') as HTMLElement | null
+  const tx = node.parentElement?.closest(CODE_CELL) as HTMLElement | null
   if (!tx || !root.contains(tx)) return null
   const texts: Text[] = []
   const walker = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT)
@@ -193,6 +196,47 @@ function wireModifierKeys(): void {
     modifierHeld = false
     clearHover()
   })
+}
+
+/** ⌘/Ctrl+hover underlines a name in `root`'s code cells and ⌘/Ctrl+Click picks it (the diff
+ *  and the definition peek share this). The click never selects text or starts anything else. */
+export function armDefinitionClicks(root: HTMLElement, pick: (hit: { word: string; cell: HTMLElement }) => void): void {
+  wireModifierKeys()
+  root.addEventListener('mousemove', (e) => {
+    hovered = { root, x: e.clientX, y: e.clientY }
+    if (!modifier(e)) {
+      if (root.classList.contains('def-armed')) clearHover()
+      return
+    }
+    modifierHeld = true
+    paintHover(root, e.clientX, e.clientY)
+  })
+  root.addEventListener('mouseleave', () => {
+    hovered = null
+    clearHover()
+  })
+  root.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button !== 0 || !modifier(e) || !symbolAt(root, e.clientX, e.clientY)) return
+      e.preventDefault()
+      e.stopPropagation()
+    },
+    true
+  )
+  root.addEventListener(
+    'click',
+    (e) => {
+      if (e.button !== 0 || !modifier(e)) return
+      const hit = symbolAt(root, e.clientX, e.clientY)
+      if (!hit) return
+      e.preventDefault()
+      e.stopPropagation()
+      clearHover()
+      pick({ word: hit.word, cell: hit.tx })
+    },
+    true
+  )
 }
 
 /** Lines above this wait for a click before drawing. */
