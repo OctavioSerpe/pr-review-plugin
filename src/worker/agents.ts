@@ -3,16 +3,20 @@
 // Every flag here was checked against the CLI's `--help` and a real run:
 //
 //   claude  -p --output-format stream-json --verbose --model <alias|id> --effort <level> --resume <id>
-//           (prompt on stdin; --disallowedTools Edit,Write,NotebookEdit keeps the chat read-only)
+//           (prompt on stdin; --disallowedTools Edit,Write,NotebookEdit keeps the chat read-only;
+//            attached images: --add-dir <folder> and their paths in the prompt, opened with Read)
 //   codex   exec --json -s read-only --skip-git-repo-check -m <slug> -c model_reasoning_effort="<level>" -
 //           exec resume <thread> --json … -c sandbox_mode="read-only" -   (models: `codex debug models`)
+//           (attached images: -i <path> each, on a new and a resumed thread)
 //   agy     --output-format stream-json --input-format stream-json --model <id> [--effort <level>]
 //           --conversation <id> --settings {"permissions":{"deny":["write_file(*)"]}} -p ""
-//           (prompt as one {"event":"user",…} line on stdin; models: `agy models`)
+//           (prompt as one {"event":"user",…} line on stdin; models: `agy models`; attached
+//            images: --add-dir <folder> and their paths in the prompt, opened with read_file)
 //   devin   -p --respect-workspace-trust false --permission-mode normal --model <uid|family>
 //           (prompt on stdin, plain text out; "normal" only auto-approves read-only tools; no
 //            session id in print mode, so every turn carries the conversation; models:
-//            `devin models list --format json`, effort lives in the model id)
+//            `devin models list --format json`, effort lives in the model id; attached images:
+//            their paths in the prompt, which it opens on its own)
 import type { AgentId, AgentInfo, AgentModel } from '../protocol.ts'
 import type { Runner } from './exec.ts'
 import { createAgyParser, createCodexParser, createStreamParser, createTextParser, type StreamParser } from './streams.ts'
@@ -221,13 +225,24 @@ export interface TurnPlan {
  *  top of the first message of a session (`resume` null). */
 export function planTurn(
   agent: AgentId,
-  o: { prompt: string; system: string; model: string | null; effort: string | null; resume: string | null; partial?: boolean }
+  o: {
+    prompt: string
+    system: string
+    model: string | null
+    effort: string | null
+    resume: string | null
+    partial?: boolean
+    /** Attached images: their absolute paths and the folder that holds them. */
+    images?: { dir: string; paths: string[] } | null
+  }
 ): TurnPlan {
+  const images = o.images && o.images.paths.length > 0 ? o.images : null
   const first = o.resume ? o.prompt : `${o.system}\n\n${o.prompt}`
   switch (agent) {
     case 'claude': {
       const args = ['-p', '--output-format', 'stream-json', '--verbose']
       if (o.partial !== false) args.push('--include-partial-messages')
+      if (images) args.push('--add-dir', images.dir)
       args.push('--append-system-prompt', o.system, '--disallowedTools', 'Edit,Write,NotebookEdit')
       if (o.model) args.push('--model', o.model)
       if (o.effort) args.push('--effort', o.effort)
@@ -238,6 +253,8 @@ export function planTurn(
       const args = o.resume
         ? ['exec', 'resume', o.resume, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"']
         : ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check']
+      // `--image=<path>`: the flag takes several values, so the `=` form keeps it off the next argument.
+      for (const path of images?.paths ?? []) args.push(`--image=${path}`)
       if (o.model) args.push('-m', o.model)
       if (o.effort) args.push('-c', `model_reasoning_effort="${o.effort}"`)
       args.push('-')
@@ -248,6 +265,7 @@ export function planTurn(
       if (o.model) args.push('--model', o.model)
       if (o.effort) args.push('--effort', o.effort)
       if (o.resume) args.push('--conversation', o.resume)
+      if (images) args.push('--add-dir', images.dir)
       args.push('--settings', AGY_READONLY_SETTINGS, '-p', '')
       const line = JSON.stringify({ event: 'user', message: { role: 'user', content: first } })
       return { args, input: `${line}\n`, parser: createAgyParser }

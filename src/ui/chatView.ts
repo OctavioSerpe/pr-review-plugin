@@ -1,8 +1,8 @@
 // The agent chat beside a PR. Text streams in as `chat.delta` posts from the worker; a status
 // heartbeat fills any gap (and keeps the worker alive) while a reply runs. Context travels as
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
-import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage } from '../protocol.ts'
-import { attachmentLabel, attachmentShortLabel } from '../shared/attach.ts'
+import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatUpload } from '../protocol.ts'
+import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
@@ -10,6 +10,8 @@ import { copyText, errorText, request, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { renderMarkdown } from './markdown.ts'
 import { matchFiles, mentionAt } from './review.ts'
+import { formatBytes, openLightbox } from './images.ts'
+import { imageUrl, pastedName, readUpload, textKept, uniqueName, UploadError } from './uploads.ts'
 
 export interface ChatFile {
   /** A file path, or `owner/repo#12` for a PR of a group (status `pr`). */
@@ -102,6 +104,10 @@ export class ChatView {
   private loaded = false
   private readonly bar = new AgentBar()
   private launchWho: HTMLElement | null = null
+  private filePicker: HTMLInputElement
+  /** Full images by thumbnail, so a thumbnail in a sent message opens large in this session. */
+  private readonly fullImages = new Map<string, string>()
+  private dragDepth = 0
 
   private readonly host: ChatHost
 
@@ -121,6 +127,19 @@ export class ChatView {
     this.input.addEventListener('input', () => this.updateMention())
     this.input.addEventListener('click', () => this.updateMention())
     this.input.addEventListener('blur', () => setTimeout(() => this.closeMenu(), 120))
+    // Cmd/Ctrl+V of a screenshot or a copied file attaches it; pasted text stays text.
+    this.input.addEventListener('paste', (e: ClipboardEvent) => {
+      const files = [...(e.clipboardData?.files ?? [])]
+      if (files.length === 0) return
+      e.preventDefault()
+      void this.addFiles(files, true)
+    })
+    this.filePicker = h('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' }) as HTMLInputElement
+    this.filePicker.addEventListener('change', () => {
+      const files = [...(this.filePicker.files ?? [])]
+      this.filePicker.value = ''
+      if (files.length) void this.addFiles(files, false)
+    })
     this.chipsRow = h('div', { class: 'ctx-chips' })
     this.quickRow = h('div', { class: 'chips quick' })
     this.sendSlot = h('div', { class: 'send-slot' })
@@ -144,13 +163,26 @@ export class ChatView {
           },
           icon('at', 14)
         ),
+        h(
+          'button',
+          {
+            class: 'icon-btn sm',
+            title: t('chat.uploadTitle'),
+            'aria-label': t('chat.uploadAria'),
+            onMouseDown: (e: Event) => e.preventDefault(),
+            onClick: () => this.filePicker.click()
+          },
+          icon('paperclip', 14)
+        ),
+        this.filePicker,
         this.bar.el,
         h('span', { class: 'grow' }),
         this.sendSlot
       ),
       this.menu
     )
-    this.el = h('div', { class: 'chat' }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, box))
+    this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, box))
+    this.watchDrops()
     this.bar.onChange = () => this.paintLaunchWho()
     this.bar.onPicked = () => this.focus()
     this.renderHead()
@@ -223,6 +255,87 @@ export class ChatView {
     if (this.attachments.length > MAX_ATTACHMENTS) this.attachments.splice(0, this.attachments.length - MAX_ATTACHMENTS)
     this.renderChips()
     this.focus()
+  }
+
+  /** Reads pasted, dropped or picked files into chips; refusals show as a toast each. */
+  private async addFiles(files: File[], pasted: boolean): Promise<void> {
+    for (const file of files) {
+      const uploads = this.attachments.filter(isUpload)
+      const taken = new Set(this.attachments.map((a) => a.path))
+      // Clipboard images are all called image.png: a pasted one gets a dated name instead.
+      const name = uniqueName(pasted ? pastedName(file) : uploadName(file.name), taken)
+      if (uploads.length >= UPLOAD_MAX_FILES) {
+        toast(t('chat.uploadMax', { n: String(UPLOAD_MAX_FILES) }), 'error')
+        return
+      }
+      try {
+        const { attachment, cut } = await readUpload(file, name)
+        const used = uploads.reduce((n, a) => n + uploadWeight(a), 0)
+        if (used + uploadWeight(attachment) > UPLOAD_TOTAL_MAX) {
+          toast(t('chat.uploadTotal', { max: formatBytes((UPLOAD_TOTAL_MAX * 3) / 4), name }), 'error')
+          continue
+        }
+        if (attachment.kind === 'image' && attachment.thumb) this.fullImages.set(attachment.thumb, imageUrl(attachment))
+        if (cut) toast(t('chat.uploadCut', { name, size: textKept() }), 'info')
+        this.attach(attachment)
+      } catch (error) {
+        toast(error instanceof UploadError ? error.message : t('chat.uploadFailed', { name, error: errorText(error) }), 'error')
+      }
+    }
+  }
+
+  /** Files dragged over the chat show a drop hint; dropping them attaches them. */
+  private watchDrops(): void {
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer && [...e.dataTransfer.types].includes('Files'))
+    const leave = () => {
+      this.dragDepth = 0
+      this.el.classList.remove('dropping')
+    }
+    this.el.addEventListener('dragenter', (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      this.dragDepth++
+      this.el.classList.add('dropping')
+    })
+    this.el.addEventListener('dragover', (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    })
+    this.el.addEventListener('dragleave', (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      if (--this.dragDepth <= 0) leave()
+    })
+    this.el.addEventListener('drop', (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      leave()
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (files.length) void this.addFiles(files, false)
+    })
+  }
+
+  /** The image large: the full one when this session has it, else its thumbnail. */
+  private showImage(name: string, thumb: string | undefined, full?: string): void {
+    const src = full ?? (thumb ? this.fullImages.get(thumb) : undefined) ?? thumb
+    if (src) openLightbox({ src, alt: name, caption: name })
+  }
+
+  /** Thumbnails and file chips of a sent message's uploads. */
+  private uploadsEl(uploads: ChatUpload[]): HTMLElement {
+    return h(
+      'div',
+      { class: 'msg-uploads' },
+      uploads.map((u) =>
+        u.kind === 'image' && u.thumb
+          ? h(
+              'button',
+              { class: 'msg-thumb', type: 'button', title: u.name, 'aria-label': t('chat.uploadImage', { name: u.name }), onClick: () => this.showImage(u.name, u.thumb) },
+              h('img', { src: u.thumb, alt: '' })
+            )
+          : h('span', { class: 'ctx-chip static', title: u.name }, u.kind === 'image' ? icon('eye', 13) : fileIcon(u.name, 13), h('span', { class: 'ellipsis' }, u.name))
+      )
+    )
   }
 
   /** Sends a prompt as if typed (quick chips, "ask the agent" shortcuts). */
@@ -366,6 +479,7 @@ export class ChatView {
       return h(
         'div',
         { class: 'msg user' },
+        m.uploads && m.uploads.length > 0 ? this.uploadsEl(m.uploads) : null,
         m.context
           ? h('div', { class: 'msg-ctx' }, m.context.split(' · ').map((c) => h('span', { class: 'ctx-chip static', title: c }, attachIcon(c.replace(/:\d+(-\d+)?$/, ''), 13), c.split('/').pop())))
           : null,
@@ -490,9 +604,20 @@ export class ChatView {
       this.attachments.map((a, i) =>
         h(
           'span',
-          { class: `ctx-chip${a.kind === 'lines' ? ' lines' : ''}`, title: a.kind === 'lines' && a.code ? `${attachmentLabel(a)}\n\n${a.code.slice(0, 600)}` : attachmentLabel(a) },
-          attachIcon(a.path, 14),
-          h('span', { class: 'ellipsis' }, attachmentShortLabel(a)),
+          {
+            class: `ctx-chip${a.kind === 'lines' ? ' lines' : ''}${a.kind === 'image' ? ' image' : ''}`,
+            title: this.chipTitle(a)
+          },
+          a.kind === 'image'
+            ? h(
+                'button',
+                { class: 'ctx-thumb', type: 'button', 'aria-label': t('chat.uploadImage', { name: a.path }), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => this.showImage(a.path, a.thumb, imageUrl(a)) },
+                a.thumb ? h('img', { src: a.thumb, alt: '' }) : icon('eye', 13)
+              )
+            : a.kind === 'text'
+              ? fileIcon(a.path, 14)
+              : attachIcon(a.path, 14),
+          h('span', { class: 'ellipsis' }, isUpload(a) ? a.path : attachmentShortLabel(a)),
           h(
             'button',
             {
@@ -511,6 +636,13 @@ export class ChatView {
       )
     )
     this.chipsRow.hidden = this.attachments.length === 0
+  }
+
+  private chipTitle(a: ChatAttachment): string {
+    if (a.kind === 'lines' && a.code) return `${attachmentLabel(a)}\n\n${a.code.slice(0, 600)}`
+    if (a.kind === 'image') return `${a.path} · ${formatBytes(Math.round(((a.data?.length ?? 0) * 3) / 4))}`
+    if (a.kind === 'text') return `${a.path}${a.size ? ` · ${formatBytes(a.size)}` : ''}\n\n${(a.code ?? '').slice(0, 400)}`
+    return attachmentLabel(a)
   }
 
   private renderFoot(): void {
@@ -689,6 +821,8 @@ export class ChatView {
     const text = this.input.value.trim()
     if (!text || this.run) return
     const attachments = this.attachments
+    const refs = attachments.filter((a) => !isUpload(a))
+    const uploads = attachments.filter(isUpload)
     this.input.value = ''
     this.input.dispatchEvent(new Event('input'))
     this.attachments = []
@@ -698,7 +832,8 @@ export class ChatView {
       role: 'user',
       text,
       ts: Date.now(),
-      ...(attachments.length > 0 ? { context: attachments.map(attachmentLabel).join(' · ') } : {})
+      ...(refs.length > 0 ? { context: refs.map(attachmentLabel).join(' · ') } : {}),
+      ...(uploads.length > 0 ? { uploads: uploads.map(toUpload) } : {})
     }
     this.messages.push(optimistic)
     const agent = this.bar.choice()

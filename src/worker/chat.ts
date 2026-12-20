@@ -1,7 +1,7 @@
 // The agent chat beside a PR: one headless CLI turn per message (Claude, Codex, Antigravity or
 // Devin, see agents.ts), history in orca.storage, streaming to frames with coalesced posts.
 import { randomUUID } from 'node:crypto'
-import { attachmentLabel } from '../shared/attach.ts'
+import { attachmentLabel, isUpload, toUpload } from '../shared/attach.ts'
 import { t } from '../shared/i18n.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
@@ -19,6 +19,7 @@ import { AGENTS, agentStampLabel, isAgentId, modelArgs, planTurn, prettyModel, t
 import type { Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
 import { buildBatchPrompt } from './batch.ts'
+import { saveImages, sweepUploads, uploadParts, uploadsRoot, type SavedImages } from './uploads.ts'
 
 export { activityLabel, createStreamParser, type StreamEvent } from './streams.ts'
 
@@ -137,6 +138,8 @@ export function buildPrompt(options: {
   updatedSinceLastTurn?: boolean
   /** The earlier conversation, for a CLI session that starts mid-chat. */
   recap?: string
+  /** Sections for attached images and text files (see uploads.ts). */
+  uploads?: string[]
 }): string {
   const parts: string[] = []
   const { pr, files } = options
@@ -193,6 +196,7 @@ export function buildPrompt(options: {
   if (options.attachments && options.attachments.length > 0) {
     parts.push(...attachmentParts(options.attachments, files, options.fileTexts))
   }
+  if (options.uploads && options.uploads.length > 0) parts.push(...options.uploads)
   if (parts.length > 0) parts.push('## Question')
   parts.push(options.question.trim())
   return parts.join('\n').trim()
@@ -214,9 +218,10 @@ export function conversationRecap(messages: ChatMessage[], budget = RECAP_BUDGET
   for (; i >= 0; i--) {
     const m = usable[i]
     const who = m.role === 'user' ? 'User' : `Assistant${m.by ? ` (${m.by.label})` : ''}`
-    const context = m.context ? ` [about ${m.context}]` : ''
+    const names = m.uploads?.map((u) => u.name).join(', ')
+    const context = [m.context ? `about ${m.context}` : '', names ? `attached ${names}` : ''].filter(Boolean).join('; ')
     const body = truncate(m.text.trim(), RECAP_MESSAGE_CHARS, '…(cut)')
-    const entry = `**${who}**${context}: ${body}`
+    const entry = `**${who}**${context ? ` [${context}]` : ''}: ${body}`
     if (kept.length > 0 && used + entry.length > budget) break
     kept.unshift(entry)
     used += entry.length
@@ -294,7 +299,12 @@ export interface ChatDeps {
   /** An agent's model list, for labels and effort variants (null: unknown). */
   catalog?: (agent: AgentId) => Promise<CatalogModel[] | null>
   flushMs?: number
+  /** Where attached images are saved (tests use their own folder). */
+  uploadsRoot?: string
 }
+
+/** How often old attached images are swept while the worker runs. */
+const SWEEP_EVERY_MS = 3 * 60 * 60_000
 
 interface Run {
   runId: string
@@ -338,8 +348,16 @@ export class ChatManager {
 
   private readonly deps: ChatDeps
 
+  private readonly sweeper: ReturnType<typeof setInterval>
+
   constructor(deps: ChatDeps) {
     this.deps = deps
+    void sweepUploads(this.uploadsRoot)
+    this.sweeper = unref(setInterval(() => void sweepUploads(this.uploadsRoot), SWEEP_EVERY_MS))
+  }
+
+  private get uploadsRoot(): string {
+    return this.deps.uploadsRoot ?? uploadsRoot()
   }
 
   async history(key: string): Promise<ChatHistory> {
@@ -398,6 +416,7 @@ export class ChatManager {
   }
 
   dispose(): void {
+    clearInterval(this.sweeper)
     for (const run of this.runs.values()) {
       if (!run.finished) {
         run.cancelled = true
@@ -460,6 +479,25 @@ export class ChatManager {
       label: agentStampLabel(agent, entry?.label ?? (picked ? prettyModel(picked) : null), chosen.applied)
     }
 
+    // Pasted, dropped or picked files: images are saved for the CLI to open, text goes in the prompt.
+    const uploads = attachments.filter(isUpload)
+    const refs = attachments.filter((a) => !isUpload(a))
+    const imageUploads = uploads.filter((a) => a.kind === 'image')
+    let saved: SavedImages | null = null
+    if (imageUploads.length > 0) {
+      await sweepUploads(this.uploadsRoot)
+      try {
+        saved = await saveImages(imageUploads, this.uploadsRoot)
+      } catch (error) {
+        throw Object.assign(new Error(t('w.uploadSaveFailed', { error: (error as Error).message })), { code: 'action_failed' })
+      }
+    }
+    const uploadPrompt = uploadParts(
+      uploads.filter((a) => a.kind === 'text'),
+      saved,
+      agent
+    )
+
     const history = await this.history(key)
     const earlier = history.messages.slice()
     // Another agent's session means nothing to this one: start fresh and hand it the chat so far.
@@ -474,7 +512,8 @@ export class ChatManager {
       role: 'user',
       text: question,
       ts: Date.now(),
-      ...(attachments.length > 0 ? { context: attachments.map(attachmentLabel).join(' · ') } : {})
+      ...(refs.length > 0 ? { context: refs.map(attachmentLabel).join(' · ') } : {}),
+      ...(uploads.length > 0 ? { uploads: uploads.map(toUpload) } : {})
     }
     history.messages.push(message)
     await this.save(key, history)
@@ -513,18 +552,20 @@ export class ChatManager {
             includeContext,
             updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
             mentions: batch.mentions,
-            recap: opts.resume ? undefined : conversationRecap(earlier)
+            recap: opts.resume ? undefined : conversationRecap(earlier),
+            uploads: uploadPrompt
           })
         : buildPrompt({
             slug: context.slug,
             pr: context.pr,
             files: context.files,
             question,
-            attachments,
+            attachments: refs,
             fileTexts: context.fileTexts,
             includeContext,
             updatedSinceLastTurn: Boolean(opts.resume && history.contextHeadOid && history.contextHeadOid !== headOid),
-            recap: opts.resume ? undefined : conversationRecap(earlier)
+            recap: opts.resume ? undefined : conversationRecap(earlier),
+            uploads: uploadPrompt
           })
       const plan = planTurn(agent, {
         prompt,
@@ -532,7 +573,8 @@ export class ChatManager {
         model: chosen.model,
         effort: chosen.effort,
         resume: opts.resume,
-        partial: opts.partial
+        partial: opts.partial,
+        images: saved
       })
       const parser = plan.parser()
       let child: StreamingChild

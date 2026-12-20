@@ -232,16 +232,33 @@ export interface CodeSelection {
   hunkHeader?: string
 }
 
-/** Context the user attached to a chat message: a whole changed file or some lines of it. */
+/** Context the user attached to a chat message: a whole changed file or some lines of it, or a
+ *  local image or text file (pasted, dropped or picked with the paperclip). */
 export interface ChatAttachment {
-  kind: 'file' | 'lines'
+  kind: 'file' | 'lines' | 'image' | 'text'
+  /** The file path; for an image or text file, its name. */
   path: string
   side?: DiffSide
   startLine?: number
   endLine?: number
-  /** The exact code of the lines (or a hunk as diff text). */
+  /** The exact code of the lines (or a hunk as diff text); for a text file, its content. */
   code?: string
   hunkHeader?: string
+  /** An image's bytes as base64, without the `data:` prefix. */
+  data?: string
+  /** An image's type: image/png, image/jpeg, image/gif or image/webp. */
+  mime?: string
+  /** A small JPEG data URL of an image, for chips and the sent message. */
+  thumb?: string
+  /** A text file's original size in bytes (it may arrive cut). */
+  size?: number
+}
+
+/** A local image or text file sent with a message, as the history keeps it (never the bytes). */
+export interface ChatUpload {
+  kind: 'image' | 'text'
+  name: string
+  thumb?: string
 }
 
 export interface ChatMessage {
@@ -251,6 +268,8 @@ export interface ChatMessage {
   ts: number
   /** What the user attached, e.g. `src/a.ts:10-14`. */
   context?: string
+  /** Images and text files the user attached. */
+  uploads?: ChatUpload[]
   status?: 'done' | 'error' | 'cancelled'
   /** Which agent and model wrote an assistant message. */
   by?: AgentStamp

@@ -7,7 +7,7 @@ import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, hostError, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
 import { intlLocale, lang, resolveLang, setLang, workerLocale } from './shared/i18n.ts'
-import { activateWith, diffPage, LOCALE_KEY, validAttachments } from './worker.ts'
+import { activateWith, diffPage, LOCALE_KEY, validAttachments, validUpload } from './worker.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
@@ -99,6 +99,8 @@ async function until(check: () => boolean, ms = 3000): Promise<void> {
 }
 
 const REPO = 'octo/demo'
+/** Where chat images go in tests (never the real temp folder of the plugin). */
+const TEST_UPLOADS = path.join(tmpdir(), `prr-test-uploads-${process.pid}`)
 
 function worker(
   routes: [RegExp, Reply][],
@@ -110,6 +112,7 @@ function worker(
     platform?: string
     /** The worker's language (most tests check the Spanish texts); null leaves it to storage and the system. */
     locale?: string | null
+    uploadsRoot?: string
   } = {}
 ) {
   const runner = fakeRunner(routes)
@@ -124,6 +127,7 @@ function worker(
           return `/fake/bin/${name}`
         },
         flushMs: 5,
+        uploadsRoot: options.uploadsRoot ?? TEST_UPLOADS,
         platform: options.platform ?? 'darwin',
         statusBar: options.statusBar ?? false,
         statusDelayMs: 5,
@@ -1085,6 +1089,110 @@ test('antigravity gets its prompt as a stream-json line and the effort folded in
   const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
   assert.deepEqual([history.agent, history.sessionId], ['agy', 'c-7'])
   await mounted.deactivate()
+})
+
+const PNG_B64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).toString('base64')
+const THUMB = 'data:image/jpeg;base64,/9j/4AAQ'
+
+test('pasted images and text files are checked: known image types, real base64, size limits', () => {
+  assert.deepEqual(validUpload({ kind: 'image', path: 'dir/shot.png', mime: 'image/png', data: PNG_B64, thumb: THUMB }), { kind: 'image', path: 'shot.png', mime: 'image/png', data: PNG_B64, thumb: THUMB })
+  assert.equal(validUpload({ kind: 'image', path: 'a.svg', mime: 'image/svg+xml', data: PNG_B64 }), null, 'no SVG')
+  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: 'not base64!' }), null)
+  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: 'A'.repeat(600_004) }), null, 'over the limit')
+  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: PNG_B64, thumb: 'javascript:alert(1)' })?.thumb, undefined)
+  const text = validUpload({ kind: 'text', path: 'build.log', code: `a\u0000b${'x'.repeat(200_000)}`, size: 200_003 })
+  assert.equal(text?.code?.startsWith('ab'), true)
+  assert.ok((text?.code?.length ?? 0) <= 100_000, 'a long file is cut')
+  assert.equal(text?.size, 200_003)
+  assert.equal(validUpload({ kind: 'text', path: 'x.log' }), null)
+
+  const many = validAttachments(Array.from({ length: 9 }, (_, i) => ({ kind: 'image', path: `${i}.png`, mime: 'image/png', data: PNG_B64 })))
+  assert.equal(many.length, 6, 'at most 6 uploads per message')
+  const heavy = validAttachments([1, 2].map((i) => ({ kind: 'image', path: `${i}.png`, mime: 'image/png', data: 'A'.repeat(500_000) })))
+  assert.equal(heavy.length, 1, 'the second would pass the per-message total')
+  assert.equal(validAttachments([{ kind: 'file', path: 'src/a.ts' }, { kind: 'text', path: 'n.md', code: '# hi' }]).length, 2)
+})
+
+test('chat.send saves pasted images for the agent and puts text files in the prompt; history keeps only names and thumbnails', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'prr-up-'))
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^codex debug models$/, CODEX_CATALOG]], {
+    host: workspaceHost(),
+    uploadsRoot: root,
+    script: (_child, emit, close) => {
+      emit('{"type":"thread.started","thread_id":"th-1"}')
+      emit('{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"I see a 500."}}')
+      close(0)
+    }
+  })
+  try {
+    const mounted = await w.mount()
+    const sent = await mounted.request('chat.send', {
+      repo: REPO,
+      number: 7,
+      text: 'Why does this fail?',
+      agent: { agent: 'codex', model: null, effort: null },
+      attachments: [
+        { kind: 'image', path: 'image.png', mime: 'image/png', data: PNG_B64, thumb: THUMB },
+        { kind: 'text', path: 'server.log', code: 'GET /v1 500\nTypeError: boom', size: 30 },
+        { kind: 'file', path: 'src/a.ts' }
+      ]
+    })
+    assert.equal(sent.message.context, 'src/a.ts', 'file and line chips stay the context')
+    assert.deepEqual(sent.message.uploads, [{ kind: 'image', name: 'image.png', thumb: THUMB }, { kind: 'text', name: 'server.log' }])
+    await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+    const child = w.spawner.children[0]
+    const image = child.args.find((a) => a.startsWith('--image='))?.slice('--image='.length) ?? ''
+    assert.ok(image.startsWith(root), 'saved under the uploads folder')
+    assert.equal(path.basename(image), '1-image.png')
+    assert.equal(((await (readFile as unknown as (p: string) => Promise<{ toString(e: string): string }>)(image)).toString('base64')), PNG_B64)
+    assert.ok(child.input.includes(`- \`image.png\`: ${image}`), 'the path is in the prompt too')
+    assert.ok(child.input.includes('## File the user attached: `server.log`'))
+    assert.ok(child.input.includes('TypeError: boom'))
+    assert.ok(child.input.indexOf('server.log') < child.input.indexOf('## Question'))
+    const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+    assert.ok(!JSON.stringify(history).includes(PNG_B64), 'no image bytes in history')
+    assert.ok(!JSON.stringify(history).includes('TypeError: boom'), 'no file content in history')
+    assert.deepEqual(history.messages[0].uploads?.map((u) => u.name), ['image.png', 'server.log'])
+
+    // The next turn's recap (another agent) names what was attached.
+    await mounted.request('chat.send', { repo: REPO, number: 7, text: 'And now?' })
+    await until(() => mounted.posts.filter((p) => p.event === 'chat.done' || p.event === 'chat.error').length === 2)
+    assert.ok(w.spawner.children[1].input.includes('[about src/a.ts; attached image.png, server.log]'))
+    await mounted.deactivate()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('claude gets --add-dir for pasted images, and the group chat takes uploads too', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'prr-up-'))
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host: workspaceHost(),
+    uploadsRoot: root,
+    script: (_child, emit, close) => {
+      for (const line of STREAM) emit(line)
+      close(0)
+    }
+  })
+  try {
+    const mounted = await w.mount()
+    await mounted.request('batch.chatSend', {
+      id: 'b9',
+      prs: [{ owner: 'octo', repo: 'demo', number: 7 }],
+      text: 'Does the screenshot match?',
+      attachments: [{ kind: 'image', path: 'ui.png', mime: 'image/png', data: PNG_B64 }, { kind: 'text', path: 'notes.md', code: '# Notes' }]
+    })
+    await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+    const child = w.spawner.children[0]
+    const dir = child.args[child.args.indexOf('--add-dir') + 1]
+    assert.ok(dir.startsWith(root))
+    assert.ok(child.input.includes(`${dir}/1-ui.png`) || child.input.includes(path.join(dir, '1-ui.png')))
+    assert.ok(child.input.includes('Read tool'))
+    assert.ok(child.input.includes('# Notes'))
+    await mounted.deactivate()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 // ---------------------------------------------------------------- quick actions

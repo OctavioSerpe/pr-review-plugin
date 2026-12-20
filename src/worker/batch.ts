@@ -151,6 +151,8 @@ export function buildBatchPrompt(options: {
   updatedSinceLastTurn?: boolean
   mentions?: string
   recap?: string
+  /** Sections for attached images and text files (see uploads.ts). */
+  uploads?: string[]
 }): string {
   const parts: string[] = []
   if (options.includeContext && options.context) {
@@ -159,6 +161,7 @@ export function buildBatchPrompt(options: {
   }
   if (options.recap) parts.push(options.recap, '')
   if (options.mentions) parts.push(options.mentions, '')
+  if (options.uploads && options.uploads.length > 0) parts.push(...options.uploads)
   if (parts.length > 0) parts.push('## Question')
   parts.push(options.question.trim())
   return parts.join('\n').trim()

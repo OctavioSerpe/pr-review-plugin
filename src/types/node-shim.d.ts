@@ -74,15 +74,17 @@ declare module 'node:child_process' {
 declare module 'node:fs/promises' {
   export function readFile(path: string, encoding: 'utf8'): Promise<string>
   export function writeFile(path: string, data: string, encoding?: 'utf8'): Promise<void>
+  export function writeFile(path: string, data: Uint8Array, options?: { mode?: number }): Promise<void>
   export function appendFile(path: string, data: string, encoding?: 'utf8'): Promise<void>
-  export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
+  export function mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined>
   export function access(path: string, mode?: number): Promise<void>
-  export function stat(path: string): Promise<{ isDirectory(): boolean; isFile(): boolean; size: number }>
+  export function stat(path: string): Promise<{ isDirectory(): boolean; isFile(): boolean; size: number; mtimeMs: number }>
   export function realpath(path: string): Promise<string>
   export function readdir(
     path: string,
     options: { withFileTypes: true }
   ): Promise<{ name: string; isDirectory(): boolean; isFile(): boolean }[]>
+  export function readdir(path: string): Promise<string[]>
   export function mkdtemp(prefix: string): Promise<string>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export const constants: { X_OK: number; F_OK: number; R_OK: number }

@@ -266,3 +266,29 @@ test('catalogs detect installed agents and cache model lists (never a failed one
   assert.equal((await catalogs.list('agy')).models.length, 3, 'a failure is retried')
   assert.equal((await catalogs.list('devin')).error, 'devin no está instalado')
 })
+
+test('attached images reach each agent its own way: --add-dir, --image or only the prompt', () => {
+  const base = { prompt: 'Q', system: 'SYS', model: null, effort: null, resume: null }
+  const images = { dir: '/tmp/up/1', paths: ['/tmp/up/1/1-a.png', '/tmp/up/1/2-b.jpg'] }
+  const claude = planTurn('claude', { ...base, images })
+  const at = claude.args.indexOf('--add-dir')
+  assert.deepEqual(claude.args.slice(at, at + 3), ['--add-dir', '/tmp/up/1', '--append-system-prompt'], 'a flag follows the folder')
+
+  const codex = planTurn('codex', { ...base, images, model: 'gpt-6.2-sol' })
+  assert.deepEqual(codex.args, ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '--image=/tmp/up/1/1-a.png', '--image=/tmp/up/1/2-b.jpg', '-m', 'gpt-6.2-sol', '-'])
+  const codexResume = planTurn('codex', { ...base, images, resume: 't1' })
+  assert.ok(codexResume.args.includes('--image=/tmp/up/1/1-a.png'), 'a resumed thread gets them too')
+  assert.equal(codexResume.args.at(-1), '-')
+
+  const agy = planTurn('agy', { ...base, images })
+  assert.deepEqual(agy.args.slice(agy.args.indexOf('--add-dir'), agy.args.indexOf('--add-dir') + 2), ['--add-dir', '/tmp/up/1'])
+  assert.deepEqual(agy.args.slice(-2), ['-p', ''])
+
+  const devin = planTurn('devin', { ...base, images })
+  assert.deepEqual(devin.args, ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal'])
+
+  for (const agent of ['claude', 'codex', 'agy'] as const) {
+    const none = planTurn(agent, { ...base, images: { dir: '/tmp/up/2', paths: [] } })
+    assert.ok(!none.args.some((a) => a.includes('/tmp/up/2')), `${agent}: no images, no flags`)
+  }
+})

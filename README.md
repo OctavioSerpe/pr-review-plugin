@@ -18,7 +18,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
 - **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
 - **Squash, merge or rebase** with an editable commit message.
-- **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context.
+- **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context, and pasted or dropped images and files.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
 - **Dark, Light and Auto** themes, and an **English & Spanish** UI.
 
@@ -53,6 +53,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - Ask about the PR with **Claude Code, Codex, Antigravity or Devin**. Switch agents mid-conversation and the next one gets a recap of the history.
 - One picker for agent, model and effort: an agent rail, a search across every agent's models, and an effort slider.
 - Type `@` to attach a PR file, or use "Ask agent" on a file or a selected line range to send it as context.
+- **Attach images and local files:** paste a screenshot with `Cmd+V`, drag images or files onto the chat, or click the paperclip next to `@`. Images show as thumbnails (click one to see it large) and text files (code, logs, Markdown, JSON…) as chips; each has a `×`. Sent messages keep the thumbnails. Big images shrink to fit (about 450 KB each, 6 attachments per message), and a long log keeps its start and its end. This works in a PR chat and in the Batch Hub chat.
 - Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
 - `Cmd+J` opens the chat and `Cmd+.` opens the picker. "Launch agent in workspace" starts a full agent session when you want code changed.
 
@@ -160,6 +161,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 | ⌘/Ctrl + J | Open or close the agent chat in a PR tab or a Batch Hub |
 | ⌘/Ctrl + . | Open the agent / model / effort picker from the chat input |
 | `@` in the chat input | Attach a PR file (in a Batch Hub: a PR of the group, with its full diff) |
+| ⌘/Ctrl + V in the chat input | Attach a copied screenshot or file (copied text pastes as text) |
 | ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
 | Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
 | ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
@@ -172,6 +174,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 - Go to Definition reads your local checkout with `rg` (or a built-in search) and stays inside the workspace folder.
 - The plugin reads the clipboard only when you run **Open PR from clipboard**. It uses `pbpaste` on macOS, `wl-paste`, `xclip` or `xsel` on Linux, and `Get-Clipboard` on Windows, with no shell.
 - Each chat message is one headless, read-only turn of the agent CLI on your machine (for example, Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit` and Codex with `-s read-only`).
+- Attached images are saved in a private folder under your system temp folder (`pr-review-chat-attachments`), one folder per message, and removed after a day. Codex gets them with `--image`; Claude Code and Antigravity get access to that folder with `--add-dir` and open the images by path, as Devin does. Text files go into the message itself. Chat history keeps only file names and small thumbnails.
 - A Batch Hub loads its PRs at most 4 at a time with `gh pr view`. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
 - PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working.
 

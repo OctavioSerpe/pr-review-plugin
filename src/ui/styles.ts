@@ -899,12 +899,21 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .chat-textarea::placeholder { color: color-mix(in srgb, var(--muted-fg) 80%, transparent); }
 .chat-box-foot { display: flex; align-items: center; gap: 2px; margin: 6px -2px 0 -4px; min-width: 0; }
 .send-btn { width: 28px; padding: 0; border-radius: 8px; }
-.ctx-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 1px 0 7px; }
+.ctx-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 1px 0 7px; }
 .ctx-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 3px 0 5px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); font-size: 11.5px; max-width: 240px; min-width: 0; color: var(--fg); }
 .ctx-chip.lines { border-color: color-mix(in srgb, var(--purple) 40%, var(--line-strong)); background: color-mix(in srgb, var(--purple) 7%, var(--bg)); }
 .ctx-chip.static { padding-right: 6px; font-family: var(--mono); font-size: 10.5px; }
 .ctx-x { width: 16px; height: 16px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-fg); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; flex: none; }
 .ctx-x:hover { background: var(--surface-3); color: var(--fg); }
+.ctx-chip.image { height: 30px; padding-left: 3px; }
+.ctx-thumb { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--surface-3); color: var(--muted-fg); display: inline-flex; align-items: center; justify-content: center; cursor: zoom-in; flex: none; }
+.ctx-thumb img, .msg-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.msg-uploads { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 92%; }
+.msg-thumb { width: 72px; height: 72px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface); cursor: zoom-in; transition: border-color .12s; }
+.msg-thumb:hover { border-color: var(--muted-fg); }
+/* Files dragged over the chat: a dashed drop zone over it. */
+.chat { position: relative; }
+.chat.dropping::after { content: attr(data-drop); position: absolute; inset: 6px; z-index: 40; display: flex; align-items: center; justify-content: center; border: 1.5px dashed var(--purple); border-radius: 12px; background: color-mix(in srgb, var(--bg) 82%, transparent); color: var(--fg); font-size: 13px; font-weight: 520; pointer-events: none; }
 .mention-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30; background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); max-height: 300px; overflow: auto; padding: 4px; animation: pop-in .1s ease-out; }
 .mention-head { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted-fg); padding: 4px 8px 6px; }
 .mention-empty { padding: 8px; font-size: 12px; color: var(--muted-fg); }
