@@ -4,46 +4,65 @@ Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Li
 
 ![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat with its agent, model and effort picker open](assets/cover.png)
 
-## Screenshots
+```sh
+orca plugin install OctavioSerpe/pr-review-plugin
+```
 
-**Diff:** split view with syntax and word-level highlights, a selected line range with an inline comment, and the agent chat explaining a race condition in the change.
+The interface text is currently in Spanish. The screenshots show a made-up repository and people.
 
-![Split diff in dark mode with a selected line range, an inline comment and the agent chat](assets/screenshot-diff-dark.png)
+## Unified Multi-Agent Chat & Model/Effort Switcher (`Cmd+J` / `Cmd+.`)
 
-**Overview:** the description, commits and activity, with status, reviewers, checks and changed files on the side.
+![Agent chat with answers from Claude and Codex, the agent, model and effort picker open, and file and line chips in the input](assets/screenshot-agent-switcher.png)
 
-![PR overview in dark mode with the description, commits and a side rail with status, reviewers, checks and files](assets/screenshot-overview-dark.png)
+- Ask about the PR with **Claude Code, Codex, Antigravity or Devin**. Switch agents mid-conversation and the next one gets a recap of the history.
+- One picker for agent, model and effort: an agent rail, a search across every agent's models, and an effort slider.
+- Type `@` to attach a PR file, or use "Ask agent" on a file or a selected line range to send it as context.
+- Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
+- `Cmd+J` opens the chat and `Cmd+.` opens the picker. "Launch agent in workspace" starts a full agent session when you want code changed.
 
-**Light mode:** a review thread in the diff, and an agent that answers with code.
+## Linear-Style Split & Unified Diffs
 
-![Split diff in light mode with an inline review thread and the agent chat proposing a fix and a test](assets/screenshot-diff-light.png)
+![Dark split diff with syntax and word-level highlights, a file tree with file-type icons, and an inline comment](assets/screenshot-diff-dark.png)
 
-The screenshots show a made-up repository and people.
+- Split or unified view, a file tree with file-type icons, and hunks you can expand.
+- Offline syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
+- A "Reviewed" checkbox per file and a progress bar that are saved between sessions.
+- A commit picker to review one commit at a time.
 
-## Features
+## Multi-Line Comments & Code Suggestions
 
-- **PR list panel:** a sidebar that follows the repository of the focused workspace. You can also pick one of your Orca projects or paste any `owner/repo` or PR URL. It has Open / Drafts / Closed filters and search. A PR opens in its own tab or inside the panel.
-- **Overview:** the description (safe Markdown), commits, activity and a comment box. A side rail shows status, reviewers, checks, branch state and the changed files grouped as implementation, tests and docs.
-- **Diff:**
-  - Split or unified view with a file tree and file-type icons.
-  - Local syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
-  - Hunks you can expand, a "Reviewed" checkbox per file, and a commit picker to review one commit at a time.
-- **Comments:**
-  - Hover a line and click `+`, or drag across line numbers (or Shift-click) to comment on several lines at once.
-  - Code suggestions use GitHub's `suggestion` blocks and render as mini-diffs.
-  - Threads support reply and resolve.
-- **Reviews and merges:**
-  - Submit a review as Comment, Approve or Request changes, with your pending inline comments.
-  - Merge with Squash, Merge commit or Rebase. You can edit the commit title and message, and delete the branch.
-- **Light, Dark and Auto:** follows Orca's theme by default. A small toggle in the PR tab and the panel forces Light or Dark. The choice is shared between the panel and every PR tab.
-- **Agent chat:**
-  - Ask about the PR with Claude Code, Codex, Antigravity or Devin, run headless and read-only in the PR's local workspace.
-  - One Orca-style picker selects the agent, model and effort level, with a search across every agent's models.
-  - Type `@` to attach PR files or selected line ranges as context.
-  - Each answer shows which agent and model wrote it. Switching agents carries a recap of the conversation.
-  - "Launch agent in workspace" starts a full agent session in Orca when you want code changed.
+![Unified diff with three selected lines and a comment box, above a review thread whose code suggestion renders as a mini-diff](assets/screenshot-inline-review.png)
 
-The interface text is currently in Spanish.
+- Click a line's `+`, or drag across line numbers (or Shift-click), to comment on one line or a range. The selected rows highlight end to end.
+- Add comments to a pending review and submit it as Comment, Approve or Request changes, or post one right away.
+- "Suggest change" inserts a GitHub `suggestion` block. Suggestions render as mini-diffs.
+- Reply to and resolve threads in place.
+
+## Squash, Merge & Rebase Right Inside Orca
+
+![PR overview with the Squash & merge form open: commit title, a message built from the commits, and the delete-branch option](assets/screenshot-merge-flow.png)
+
+- Pick **Squash & merge**, **Create a merge commit** or **Rebase & merge** from the split button.
+- Edit the commit title and message, pre-filled from the PR title and its commits.
+- Optionally delete the branch after merging.
+- Merges pass `--match-head-commit`, so a push that lands while you review stops the merge.
+- Copy the PR's GitHub URL, or open it on GitHub, from the header.
+
+## Two-Column PR Overview & Commit Explorer
+
+![Dark PR overview with the Markdown description, commits and activity, and a side rail with status, reviewers, checks and changed files](assets/screenshot-overview-dark.png)
+
+- The description as safe Markdown, with the commits and activity below it.
+- Click a commit to open its diff, or expand it to read the full message.
+- A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
+- Changed files grouped as implementation, tests and docs.
+
+## Native Dark, Light & Auto Theme
+
+![Light split diff with an inline review thread, next to the agent chat proposing a fix and a unit test](assets/screenshot-diff-light.png)
+
+- Follows Orca's theme by default.
+- A toggle in the PR tab and the panel forces Light or Dark. The panel and every PR tab share the choice.
 
 ## Requirements
 
@@ -57,9 +76,9 @@ The interface text is currently in Spanish.
 orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
-Orca shows what the plugin can access and asks you to approve it. After that, open the **PR Review** panel in the right sidebar.
+Orca shows what the plugin can access and asks you to approve it. Then open the **PR Review** panel in the right sidebar and pick a PR.
 
-## Keyboard shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -69,64 +88,11 @@ Orca shows what the plugin can access and asks you to approve it. After that, op
 | ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
 | Esc | Close a popover or cancel an inline comment |
 
-## Settings
+## How It Works (Local & Private)
 
-| Key | Default | Description |
-| --- | --- | --- |
-| `ghPath` | empty (auto) | Path to `gh`. |
-| `claudePath` | empty (auto) | Path to `claude`. |
-| `chatModel` | empty | Claude model to use when the chat picker is on "Default". |
-| `launchAgent` | `claude` | The agent "Launch agent in workspace" starts before the chat picker has loaded. |
-
-If Orca starts with a minimal `PATH`, the plugin also looks in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`.
-
-## Privacy and permissions
-
-All external traffic goes through the plugin's worker process. The panel and editor frames never touch the network and load no remote assets.
-
-- **GitHub:** the worker runs `gh` (REST and GraphQL) with `execFile` and no shell, using your own `gh` login.
-- **Agents:** each chat message is one headless, read-only turn of the agent CLI on your machine. Each agent gets the flags below.
-
-  | Agent | Read-only by |
-  | --- | --- |
-  | Claude Code | `--disallowedTools Edit,Write,NotebookEdit` |
-  | Codex | `-s read-only` |
-  | Antigravity | a `write_file(*)` deny rule |
-  | Devin | `--permission-mode normal`, which auto-approves read-only tools only |
-
-- **Storage:** chat history, pending comments, viewed files and UI preferences stay in the plugin's own Orca storage.
-
-| Capability | Used for |
-| --- | --- |
-| `workspace:read` | Find the repository of the focused workspace; list workspaces and projects. |
-| `workspace:write` | Open the PR tab (`editor.open`) and focus the terminal after launching an agent. |
-| `agent:launch` | "Launch agent in workspace". |
-| `storage:own` | Chat history, pending comments, viewed files, recent repositories and UI preferences. |
-| `settings:own` | The settings above. |
-| `notifications:show` | Confirm a submitted review. |
-
-When you open a PR in a tab, the plugin writes a small pointer file, `.orca-pr-review/<owner>__<repo>__pr-<n>.pr-review.json`, in the active workspace and adds `.orca-pr-review/` to `.git/info/exclude`.
-
-## Development
-
-There is no build step: Orca transpiles the TypeScript sources.
-
-```sh
-orca plugin types .            # writes .orca/types (git-ignored)
-orca plugin test . --json      # unit tests (orca/testing)
-orca plugin validate . --json
-orca plugin check . --json     # renders the PR editor and checks its imports
-orca plugin dev watch .        # load into Orca and reload on save
-```
-
-| Path | Contents |
-| --- | --- |
-| `src/worker.ts`, `src/worker/*` | Request handlers, `gh` calls, agent detection, argv and stream parsers. |
-| `src/panel.ts`, `src/editor.ts` | Frame entry points. |
-| `src/ui/*` | DOM UI: PR list, PR view, diff, chat, agent picker, Markdown, highlighter, theme and styles. |
-| `src/shared/*` | Diff parser and repo/PR keys, shared by the worker and the frames. |
-| `src/protocol.ts` | Request and event types shared by the worker and the frames. |
-| `assets/*` | Icon, cover and screenshots for the plugin page. |
+- GitHub calls run through your local `gh` login, from the plugin's worker. The UI frames never touch the network.
+- Each chat message is one headless, read-only turn of the agent CLI on your machine (for example, Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit` and Codex with `-s read-only`).
+- Chat history, pending comments, reviewed files and preferences stay in the plugin's own Orca storage.
 
 ## License
 

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline and multi-line comments with suggestions, reviews, merges, and a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR.",
   "author": {
     "name": "Octavio Serpe",
@@ -18,9 +18,27 @@
   },
   "screenshots": [
     {
+      "path": "assets/screenshot-agent-switcher.png",
+      "alt": "Dark agent chat with answers from Claude and Codex, the agent, model and effort picker open, and file and line chips in the input.",
+      "caption": "One picker for agent, model and effort, with answers from Claude and Codex.",
+      "theme": "dark"
+    },
+    {
       "path": "assets/screenshot-diff-dark.png",
       "alt": "Dark split diff with syntax and word-level highlights, two selected lines with an inline comment, and the agent chat explaining a race.",
       "caption": "Split diff, a selected line range and the agent chat.",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshot-inline-review.png",
+      "alt": "Dark unified diff with three selected lines and a comment box, above a review thread whose code suggestion renders as a mini-diff.",
+      "caption": "Multi-line comments, code suggestions as mini-diffs, reply and resolve.",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshot-merge-flow.png",
+      "alt": "Dark PR overview with the Squash & merge form open: commit title, a message built from the commits, and the delete-branch option.",
+      "caption": "Squash, merge or rebase from the PR tab, with an editable commit message.",
       "theme": "dark"
     },
     {
