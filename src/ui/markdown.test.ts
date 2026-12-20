@@ -66,12 +66,51 @@ test('never lets script, handlers or javascript: URLs through', () => {
   assert.ok(html.includes('<details><summary>s</summary>body</details>'))
 })
 
-test('links carry a validated data-href and images never load', () => {
+test('links carry a validated data-href; images become placeholders, never <img>', () => {
   const html = renderMarkdown('See [docs](https://example.com/a?b=1&c=2) and https://github.com/x/y.\n\n![shot](https://img.example/x.png)')
   assert.ok(html.includes('data-href="https://example.com/a?b=1&amp;c=2"'))
   assert.ok(html.includes('data-href="https://github.com/x/y"'))
   assert.ok(!html.includes('<img'))
-  assert.ok(html.includes('md-img'))
+  assert.ok(html.includes('class="md-img md-img-live" data-img-src="https://img.example/x.png" data-img-alt="shot"'), html)
+})
+
+test('<img> tags (GitHub screenshots, tables) become placeholders with src, alt and width', () => {
+  const html = renderMarkdown('<img src="https://github.com/user-attachments/assets/1a2b" alt="Login page" width="480" />')
+  assert.ok(html.includes('data-img-src="https://github.com/user-attachments/assets/1a2b"'), html)
+  assert.ok(html.includes('data-img-alt="Login page"'))
+  assert.ok(html.includes('data-img-w="480"'))
+  assert.ok(!html.includes('<img'))
+
+  const table = renderMarkdown(
+    ['| Before | After |', '|---|---|', "| <img src=\"https://a.example/1.png\" alt=\"before\"> | <img src='https://a.example/2.png' alt='after'> |"].join('\n')
+  )
+  assert.ok(table.includes('<td><span class="md-img md-img-live" data-img-src="https://a.example/1.png" data-img-alt="before"'), table)
+  assert.ok(table.includes('data-img-src="https://a.example/2.png" data-img-alt="after"'))
+
+  const quoted = renderMarkdown('<img alt="say &quot;hi&quot; &lt;b&gt;" src="https://x.example/a.png" width="50%">')
+  assert.ok(quoted.includes('data-img-alt="say &quot;hi&quot; &lt;b&gt;"'), quoted)
+  assert.ok(!quoted.includes('data-img-w'), 'only pixel widths')
+
+  const linked = renderMarkdown('[![CI](https://img.shields.io/badge/ci-passing-green.svg)](https://ci.example/run/7)')
+  assert.ok(linked.includes('data-href="https://ci.example/run/7"'))
+  assert.ok(linked.includes('data-img-src="https://img.shields.io/badge/ci-passing-green.svg"'))
+})
+
+test('images that are not http(s) never become placeholders', () => {
+  const evil = renderMarkdown(
+    [
+      '<img data-src="https://evil.example/a.png" src="javascript:alert(1)">',
+      '<img src="https://x.example/a.svg" onerror="alert(1)" style="width:9999px">',
+      '![logo](docs/logo.png)',
+      '![x](data:image/svg+xml;base64,PHN2Zz4=)'
+    ].join('\n\n')
+  )
+  assert.ok(!evil.includes('evil.example'), 'data-src is not src')
+  assert.ok(!/javascript:/i.test(evil))
+  assert.ok(!/onerror|style=/i.test(evil), evil)
+  assert.equal((evil.match(/data-img-src=/g) ?? []).length, 1, 'only the https image loads')
+  assert.ok(evil.includes('<span class="md-img">🖼 logo</span>'))
+  assert.ok(!evil.includes('data:image'))
 })
 
 test('angle brackets that are not HTML stay as text', () => {

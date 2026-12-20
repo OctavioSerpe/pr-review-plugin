@@ -1,7 +1,9 @@
 // A small GitHub-flavored Markdown renderer that is safe by construction: all source text is
 // HTML-escaped, raw HTML is reduced to an allowlist of attribute-free tags, and the only
 // attributes ever emitted are ones this file builds (links carry a validated `data-href`; frames
-// open them through `orca.shell.openExternal`). Images never load: frames have no network.
+// open them through `orca.shell.openExternal`). Images (`![alt](url)` and `<img src alt>`) become
+// placeholders with a validated `data-img-src`: frames have no network, so images.ts asks the
+// worker for each picture and swaps in an `<img>` with a `data:` URL.
 // Pure string code, so it runs (and is tested) in Node.
 import { t } from '../shared/i18n.ts'
 import { highlightBlock, languageFor, languageForTag, renderTokens, tokenizeLines } from './highlight.ts'
@@ -122,18 +124,29 @@ class Slots {
 }
 
 function attr(tag: string, name: string): string | null {
-  const m = new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
   if (!m) return null
-  return (m[2] ?? m[3] ?? m[4] ?? '').replace(/&amp;/g, '&')
+  return (m[2] ?? m[3] ?? m[4] ?? '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
 }
 
 function linkHtml(url: string, inner: string): string {
   return `<a class="md-link" href="#" data-href="${escapeHtml(url)}" title="${escapeHtml(url)}">${inner}</a>`
 }
 
-function imageHtml(alt: string, url: string | null): string {
-  const label = `<span class="md-img">🖼 ${escapeHtml(alt || t('md.image'))}</span>`
-  return url ? linkHtml(url, label) : label
+/** An image: a placeholder the frame fills (http(s) only), else the old labelled chip. */
+function imageHtml(alt: string, url: string | null, width?: string | null): string {
+  const text = escapeHtml(alt || t('md.image'))
+  if (!url || !/^https?:\/\//i.test(url)) {
+    const label = `<span class="md-img">🖼 ${text}</span>`
+    return url ? linkHtml(url, label) : label
+  }
+  const w = width && /^\d{1,4}$/.test(width.trim()) ? ` data-img-w="${Number(width)}"` : ''
+  return `<span class="md-img md-img-live" data-img-src="${escapeHtml(url)}" data-img-alt="${escapeHtml(alt)}"${w} title="${text}"><span class="md-img-ph"><span class="md-img-spin"></span><span class="md-img-alt">${text}</span></span></span>`
 }
 
 /** Replaces raw HTML tags with slots: allowed tags lose every attribute, others vanish. */
@@ -142,7 +155,7 @@ function rawHtml(text: string, slots: Slots): string {
     const tag = name.toLowerCase()
     if (!ALLOWED_TAGS.has(tag)) return STRIPPED_TAGS.has(tag) ? '' : whole
     if (tag === 'img') {
-      return close ? '' : slots.put(imageHtml(attr(whole, 'alt') ?? '', safeUrl(attr(whole, 'src') ?? '')))
+      return close ? '' : slots.put(imageHtml(attr(whole, 'alt') ?? '', safeUrl(attr(whole, 'src') ?? ''), attr(whole, 'width')))
     }
     if (tag === 'a') {
       if (close) return slots.put('</a>')

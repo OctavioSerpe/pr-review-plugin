@@ -123,7 +123,9 @@ const ICONS: Record<string, string> = {
   gauge: '<path d="M3.5 17a8.5 8.5 0 1 1 17 0"/><path d="m12 15 4.2-4.6"/><circle cx="12" cy="15.4" r="1.2" fill="currentColor" stroke="none"/>',
   sun: '<circle cx="12" cy="12" r="3.7"/><path d="M12 1.9v2.7M12 19.4v2.7M4.85 4.85l1.9 1.9M17.25 17.25l1.9 1.9M1.9 12h2.7M19.4 12h2.7M4.85 19.15l1.9-1.9M17.25 6.75l1.9-1.9"/>',
   moon: '<path d="M20.2 14.4A8.4 8.4 0 1 1 9.6 3.8a6.6 6.6 0 0 0 10.6 10.6z"/>',
-  'theme-auto': '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>'
+  'theme-auto': '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  braces: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>',
 }
 
 /** A crisp file-type icon (inline SVG, colored per language; frames load no icon fonts). */

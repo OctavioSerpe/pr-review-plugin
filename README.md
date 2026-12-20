@@ -2,13 +2,13 @@
 
 Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every PR.
 
-![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat with its agent, model and effort picker open](assets/cover.png)
+![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas](assets/cover.png)
 
 ```sh
 orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
-The interface follows Orca's language: Spanish when Orca is in Spanish, English otherwise. The screenshots show a made-up repository and people.
+**English & Spanish UI (follows Orca's language automatically):** Spanish when Orca is in Spanish, English otherwise. The screenshots show a made-up repository and people.
 
 ## Unified Multi-Agent Chat & Model/Effort Switcher (`Cmd+J` / `Cmd+.`)
 
@@ -28,18 +28,26 @@ The interface follows Orca's language: Spanish when Orca is in Spanish, English 
 - **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
   - The color follows its checks: green when they pass, red when one fails, and yellow while they run or for a draft.
   - Hover over it for the PR title and checks. Click it, or press `Cmd+Option+Shift+R` (`Ctrl+Alt+Shift+R`), to open the PR in PR Review.
-- **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Abrir**, and the PR opens in a tab. The clipboard button next to it opens the PR link you copied in one click.
+- **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Open**, and the PR opens in a tab. The clipboard button next to it opens the PR link you copied in one click.
 - **Filter the list.** The search box below the bar filters the list by title, author or `#number`. In a narrow panel it moves to its own line.
 - Orca already uses `Cmd+Option+P` (collapse all projects) and `Cmd+Option+R` (rename workspace), so these shortcuts add Shift.
 
 ## Linear-Style Split & Unified Diffs
 
-![Dark split diff with syntax and word-level highlights, a file tree with file-type icons, and an inline comment](assets/screenshot-diff-dark.png)
-
 - Split or unified view, a file tree with file-type icons, and hunks you can expand.
 - Offline syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
+- **Image diff previews:** changed `.png`, `.jpg`, `.webp`, `.gif`, `.svg`, `.avif` and `.ico` files show Before and After pictures (or only New or Deleted) on a checkerboard, with their size. Click one to enlarge it.
 - A "Reviewed" checkbox per file and a progress bar that are saved between sessions.
 - A commit picker to review one commit at a time.
+
+## Cmd+Click Go to Definition (Side Peek)
+
+![Dark unified diff with take underlined after Cmd+Click, and the Go to Definition peek listing 4 matches with the method's code](assets/screenshot-diff-dark.png)
+
+- Hold `Cmd` (`Ctrl` on Windows and Linux) over a diff and symbols underline. Click one to peek its definition in the right pane, in a tab next to the agent chat.
+- PR Review looks in your local checkout first. It follows imports, `require`, relative paths and tsconfig `paths`, and ranks declarations above usages. Without a checkout, it searches the PR's files and GitHub.
+- When there are several matches, pick one from the list (or with the arrow keys). Each shows the file, the line and highlighted code with that line marked.
+- **Open in Orca** opens the file in your workspace. **Ask agent** switches to the chat with the definition attached. `Esc` closes the peek and keeps the chat.
 
 ## Multi-Line Comments & Code Suggestions
 
@@ -62,16 +70,17 @@ The interface follows Orca's language: Spanish when Orca is in Spanish, English 
 
 ## Two-Column PR Overview & Commit Explorer
 
-![Dark PR overview with the Markdown description, commits and activity, and a side rail with status, reviewers, checks and changed files](assets/screenshot-overview-dark.png)
+![Dark PR overview with a Markdown description and an inline load-test chart, and a side rail with status, reviewers, checks and changed files](assets/screenshot-overview-dark.png)
 
 - The description as safe Markdown, with the commits and activity below it.
+- **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
 - Click a commit to open its diff, or expand it to read the full message.
 - A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
 - Changed files grouped as implementation, tests and docs.
 
 ## Native Dark, Light & Auto Theme
 
-![Light split diff with an inline review thread, next to the agent chat proposing a fix and a unit test](assets/screenshot-diff-light.png)
+![Light split diff with word-level highlights, next to the agent chat proposing a hashed client key and a unit test](assets/screenshot-diff-light.png)
 
 - Follows Orca's theme by default.
 - A toggle in the PR tab and the panel forces Light or Dark. The panel and every PR tab share the choice.
@@ -99,12 +108,15 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 | ⌘/Ctrl + J | Open or close the agent chat in a PR tab |
 | ⌘/Ctrl + . | Open the agent / model / effort picker from the chat input |
 | `@` in the chat input | Attach a PR file |
+| ⌘/Ctrl + Click on a symbol in a diff | Go to Definition in a side peek |
 | ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
-| Esc | Close a popover or cancel an inline comment |
+| Esc | Close a popover, the image lightbox or the definition peek, or cancel an inline comment |
 
 ## How It Works (Local & Private)
 
 - GitHub calls run through your local `gh` login, from the plugin's worker. The UI frames never touch the network.
+- Images are fetched by the worker, too: only `http(s)` links, never private or local addresses, and at most about 700 KB each. Your GitHub token goes only to GitHub hosts and is never forwarded on a redirect to another domain. SVG files show only as pictures, never as inline markup.
+- Go to Definition reads your local checkout with `rg` (or a built-in search) and stays inside the workspace folder.
 - The plugin reads the clipboard only when you run **Open PR from clipboard**. It uses `pbpaste` on macOS, `wl-paste`, `xclip` or `xsel` on Linux, and `Get-Clipboard` on Windows, with no shell.
 - Each chat message is one headless, read-only turn of the agent CLI on your machine (for example, Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit` and Codex with `-s read-only`).
 - Chat history, pending comments, reviewed files and preferences stay in the plugin's own Orca storage.

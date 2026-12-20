@@ -3,14 +3,17 @@
 // with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentChoice, AgentId, ChatAttachment, DiffFileWire, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
+import type { AgentChoice, AgentId, ChatAttachment, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
 import { parseDiff } from './shared/diff.ts'
 import { intlLocale, lang, resolveLang, setLang, t, workerLocale, type MessageKey } from './shared/i18n.ts'
 import { chatKey, findPrRef, parseRepoSlug, prKey, repoSlug, sameRepo, type RepoRef } from './shared/keys.ts'
+import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
 import { ChatManager } from './worker/chat.ts'
+import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
+import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writePointer } from './worker/pointer.ts'
 import { BranchPrs, pickWorkspace, readClipboard, statusUpdate, usableBranch, type BranchPr, type PickReason } from './worker/quick.ts'
 import { isLocal, Repos } from './worker/repos.ts'
@@ -32,6 +35,8 @@ export interface WorkerDeps {
   /** The language until a frame reports Orca's (tests); otherwise the last one reported, else the
    *  system's. */
   locale?: string
+  /** Image fetching overrides (tests: a fake transport and DNS). */
+  media?: MediaDeps
 }
 
 /** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
@@ -55,6 +60,10 @@ const SHA_RE = /^[0-9a-f]{7,64}$/i
 /** Largest file text `pr.file` answers (answers may be 1 MiB). */
 const FILE_MAX_CHARS = 800_000
 const MAX_ATTACHMENTS = 12
+/** Image files whose diff shows the pictures. */
+export const IMAGE_FILE_RE = /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i
+/** Largest file read when looking for a definition on GitHub. */
+const DEFINITION_FILE_MAX = 1_000_000
 
 function fail(code: string, message: string): never {
   throw Object.assign(new Error(message), { code })
@@ -241,6 +250,97 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     diffCache.set(key, { at: Date.now(), files })
     return files
   }
+
+  const media = new Media({
+    token: async () => (await deps.run(await gh(), ['auth', 'token', '--hostname', 'github.com'], { timeoutMs: 10_000 })).stdout,
+    ...deps.media
+  })
+  const mediaFail = (error: unknown): never => {
+    if (error instanceof MediaError) fail(error.code, error.message)
+    throw error
+  }
+
+  /** The commit a diff's "before" side is at: the merge base (a PR), the parent (a commit). */
+  const diffBases = new Map<string, Promise<string | null>>()
+  const diffBase = (ref: RepoRef, pr: PrDetail, commit: string | undefined, signal?: AbortSignal): Promise<string | null> => {
+    const key = commit ? `${repoSlug(ref)}@${commit}^` : `${repoSlug(ref)}@${pr.baseRefName}...${pr.headRefOid}`
+    let hit = diffBases.get(key)
+    if (!hit) {
+      hit = (commit ? github.parentOf(ref, commit, signal) : github.mergeBase(ref, pr.baseRefName, pr.headRefOid, signal)).catch(() => null)
+      diffBases.set(key, hit)
+      void hit.then((sha) => {
+        if (!sha) diffBases.delete(key)
+      })
+    }
+    return hit
+  }
+
+  /** A changed image at a commit, as a data URL (or too large to send). */
+  const imageAt = async (ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<ImagePayload> => {
+    const key = `blob:${repoSlug(ref)}@${sha}:${path}`
+    const hit = media.cached(key)
+    if (hit) return hit
+    const blob = await github.blobAt(ref, path, sha, signal)
+    if (!blob) fail('not_found', t('w.imageMissing', { path }))
+    const mime = mimeForPath(path) ?? 'image/png'
+    let payload: ImagePayload
+    if (blob.size > media.maxBytes || !blob.base64) payload = { tooLarge: true, sizeBytes: blob.size || null }
+    else {
+      const bytes = Buffer.from(blob.base64, 'base64')
+      payload =
+        bytes.length > media.maxBytes
+          ? { tooLarge: true, sizeBytes: bytes.length }
+          : { dataUrl: `data:${mime};base64,${bytes.toString('base64')}`, mime, sizeBytes: bytes.length }
+    }
+    media.store(key, payload)
+    return payload
+  }
+
+  const rg = () => resolve('rg', null).catch(() => null)
+
+  /** Go to Definition: a local checkout of the repo first, then the PR's files on GitHub. */
+  const definition = async (
+    ref: RepoRef,
+    number: number,
+    req: { symbol: string; path: string; lineText: string },
+    shas: { side: 'LEFT' | 'RIGHT'; baseOid?: string; headOid?: string; commit?: string },
+    signal?: AbortSignal
+  ): Promise<DefinitionResult> => {
+    const pr = await loadPr(ref, number, PR_TTL_MS, signal).catch(() => null)
+    let workspaceId: string | null = null
+    let local: Awaited<ReturnType<typeof findDefinitions>> | null = null
+    const workspaces = await repos.workspacesFor(ref, pr?.headRefName).catch(() => [])
+    const first = workspaces[0]
+    const dir = first ? await repos.pathOf(first.workspaceId).catch(() => null) : null
+    if (first && dir) {
+      workspaceId = first.workspaceId
+      local = await findDefinitions(req, new LocalSource(dir, { run: deps.run, rg })).catch(() => null)
+      if (local?.declared) return { symbol: req.symbol, matches: local.matches, workspaceId, source: 'local' }
+    }
+    const sha = shas.side === 'LEFT' && shas.baseOid ? shas.baseOid : shas.commit ?? shas.headOid ?? pr?.headRefOid
+    if (sha) {
+      const files = await loadDiff(ref, number, DIFF_TTL_MS, signal, shas.commit).catch(() => [] as DiffFileWire[])
+      const remote = await findDefinitions(
+        req,
+        new RemoteSource({
+          fileAt: async (path) => {
+            const text = await github.fileAt(ref, path, sha, signal)
+            return text.length > DEFINITION_FILE_MAX ? null : text
+          },
+          prFiles: files.filter((f) => f.status !== 'deleted').map((f) => ({ path: f.path, patch: f.patch })),
+          searchCode: (symbol) => github.searchCode(ref, symbol, signal)
+        })
+      ).catch(() => null)
+      if (remote && remote.matches.length && (remote.declared || !local?.matches.length)) {
+        return { symbol: req.symbol, matches: remote.matches, workspaceId, source: 'remote' }
+      }
+    }
+    if (local?.matches.length) return { symbol: req.symbol, matches: local.matches, workspaceId, source: 'local' }
+    return { symbol: req.symbol, matches: [], workspaceId, source: 'none' }
+  }
+
+  const shaOf = (value: unknown): string | undefined =>
+    typeof value === 'string' && SHA_RE.test(value) ? value : undefined
 
   const invalidate = (ref: RepoRef, number: number) => {
     prCache.delete(prKey(repoSlug(ref), number))
@@ -506,6 +606,55 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return text.length > FILE_MAX_CHARS
         ? { text: text.slice(0, FILE_MAX_CHARS), truncated: true }
         : { text, truncated: false }
+    }),
+
+    orca.panels.handle('media.fetchImage', async (input) => media.fetchImage(input?.url).catch(mediaFail)),
+
+    orca.panels.handle('pr.imageDiff', async (input, { signal }) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      if (typeof input.path !== 'string' || !contentsPath(input.path) || !IMAGE_FILE_RE.test(input.path)) {
+        fail('invalid_params', t('w.badFile'))
+      }
+      if (input.side !== 'before' && input.side !== 'after') fail('invalid_params', t('w.badSide'))
+      const commit = input.commit === undefined || input.commit === '' ? undefined : input.commit
+      if (commit !== undefined && (typeof commit !== 'string' || !SHA_RE.test(commit))) fail('invalid_params', t('w.badCommit'))
+      const pr = await loadPr(ref, number, PR_TTL_MS, signal)
+      const sha = input.side === 'after' ? commit ?? pr.headRefOid : await diffBase(ref, pr, commit, signal)
+      if (!sha) fail('not_found', t('w.imageNoBase'))
+      return imageAt(ref, input.path, sha, signal)
+    }),
+
+    orca.panels.handle('code.definition', async (input, { signal }) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      if (!isLookupSymbol(input.symbol)) fail('invalid_params', t('w.badSymbol'))
+      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', t('w.badFile'))
+      const lineText = typeof input.lineText === 'string' ? input.lineText.slice(0, 2000) : ''
+      return definition(
+        ref,
+        number,
+        { symbol: input.symbol, path: input.path, lineText },
+        { side: input.side === 'LEFT' ? 'LEFT' : 'RIGHT', baseOid: shaOf(input.baseOid), headOid: shaOf(input.headOid), commit: shaOf(input.commit) },
+        signal
+      )
+    }),
+
+    orca.panels.handle('code.open', async (input) => {
+      if (typeof input.workspaceId !== 'string' || !input.workspaceId) fail('invalid_params', t('w.noWorkspaceFile'))
+      if (typeof input.path !== 'string' || !contentsPath(input.path)) fail('invalid_params', t('w.badFile'))
+      // Only a listed local workspace, and only a file that is in it.
+      const row = (await repos.listWorkspaces()).find((r) => r.id === input.workspaceId)
+      if (!row || !isLocal(row)) fail('not_found', t('w.noWorkspaceFile'))
+      if (!(await new LocalSource(row.path, { run: deps.run, rg }).exists(input.path))) {
+        fail('not_found', t('w.fileNotLocal', { path: input.path }))
+      }
+      try {
+        await orca.host.call('editor.open', { workspaceId: row.id, path: input.path })
+      } catch {
+        await orca.host.call('editor.open', { workspaceId: row.id, path: `${row.path.replace(/\/+$/, '')}/${input.path}` })
+      }
+      return { opened: true }
     }),
 
     orca.panels.handle('pr.merge', async (input) => {

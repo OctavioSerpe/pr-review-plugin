@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.2.2",
-  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline and multi-line comments with suggestions, reviews, merges, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR, and quick actions to open a copied PR link or the current branch's PR.",
+  "version": "0.3.0",
+  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images and image diff previews, Cmd/Ctrl+Click Go to Definition in a side peek, inline and multi-line comments with suggestions, reviews, merges, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR, and quick actions to open a copied PR link or the current branch's PR. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
     "url": "https://github.com/OctavioSerpe"
@@ -14,7 +14,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "PR Review in Orca: a split diff with selected lines and an inline comment, next to the agent chat with its model picker open."
+    "alt": "PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas."
   },
   "screenshots": [
     {
@@ -25,8 +25,8 @@
     },
     {
       "path": "assets/screenshot-diff-dark.png",
-      "alt": "Dark split diff with syntax and word-level highlights, two selected lines with an inline comment, and the agent chat explaining a race.",
-      "caption": "Split diff, a selected line range and the agent chat.",
+      "alt": "Dark unified diff with take underlined after Cmd+Click, and the Go to Definition peek: 4 matches, the method's code, Open in Orca and Ask agent.",
+      "caption": "Cmd/Ctrl+Click a symbol to peek its definition beside the diff.",
       "theme": "dark"
     },
     {
@@ -43,14 +43,14 @@
     },
     {
       "path": "assets/screenshot-overview-dark.png",
-      "alt": "Dark PR overview: Markdown description, commits and activity, with status, reviewers, checks and changed files on the side.",
-      "caption": "Overview with status, reviewers, checks and files on the side.",
+      "alt": "Dark PR overview: Markdown description with an inline load-test chart, and status, reviewers, checks and changed files on the side.",
+      "caption": "Overview with inline images, status, reviewers, checks and files.",
       "theme": "dark"
     },
     {
       "path": "assets/screenshot-diff-light.png",
-      "alt": "Light split diff with an inline review thread, next to the agent chat proposing a fix and a unit test.",
-      "caption": "Light mode: review threads and an agent that answers with code.",
+      "alt": "Light split diff with word-level highlights, next to the agent chat proposing a hashed client key and a unit test.",
+      "caption": "Light mode: split diff and an agent that answers with code.",
       "theme": "light"
     }
   ],

@@ -167,6 +167,42 @@ export interface DiffFileWire {
   truncated?: boolean
 }
 
+/** An image a frame can show without network: a `data:` URL, or why not inline. */
+export interface ImagePayload {
+  /** `data:image/...;base64,...`, for an `<img src>` only (SVG is never put in the DOM). */
+  dataUrl?: string
+  mime?: string
+  /** Raw bytes, or null when the server did not say. */
+  sizeBytes: number | null
+  /** Over the ~700 KB cap: offer to open it in the browser instead. */
+  tooLarge?: boolean
+}
+
+/** One place a symbol may be declared, with a few lines around it. */
+export interface DefinitionMatch {
+  /** Repo-relative path. */
+  path: string
+  /** 1-based line of the declaration. */
+  line: number
+  /** Last line of `preview`. */
+  endLine: number
+  /** The lines around the declaration; the first is line `line - matchLineOffset`. */
+  preview: string
+  matchLineOffset: number
+  /** `function`, `class`, `const`, `type`... or `usage` when no declaration was found. */
+  kind: string
+  /** Read from a local checkout (so "Open in Orca" can open it). */
+  isLocal: boolean
+}
+
+export interface DefinitionResult {
+  symbol: string
+  matches: DefinitionMatch[]
+  /** The local workspace the matches came from, if any (for `code.open`). */
+  workspaceId: string | null
+  source: 'local' | 'remote' | 'none'
+}
+
 export interface InlineCommentInput {
   path: string
   line: number
@@ -304,6 +340,32 @@ declare module 'orca' {
       input: { repo: string; path: string; ref: string }
       output: { text: string; truncated: boolean }
     }
+    /** A picture from a PR body or comment, fetched by the worker (frames have no network). */
+    'media.fetchImage': { input: { url: string }; output: ImagePayload }
+    /** One side of a changed image file: `before` at the diff's base, `after` at its head. */
+    'pr.imageDiff': {
+      input: { repo: string; number: number; path: string; side: 'before' | 'after'; commit?: string }
+      output: ImagePayload
+    }
+    /** Where a symbol under the cursor is declared: a local checkout first, else GitHub. */
+    'code.definition': {
+      input: {
+        repo: string
+        number: number
+        /** The file the symbol was clicked in. */
+        path: string
+        symbol: string
+        /** The clicked line, to read imports when the file is not local. */
+        lineText?: string
+        side?: DiffSide
+        baseOid?: string
+        headOid?: string
+        commit?: string
+      }
+      output: DefinitionResult
+    }
+    /** Opens a file of a local workspace in an Orca editor tab. */
+    'code.open': { input: { workspaceId: string; path: string }; output: { opened: boolean } }
     /** `gh pr merge`; answers the PR as GitHub reports it afterwards. */
     'pr.merge': {
       input: {

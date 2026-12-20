@@ -2,10 +2,13 @@
 // word-level change marks, quiet hunk separators that expand the unchanged lines between hunks,
 // existing threads under their line, pending comments, and the inline composer. Comments start
 // from the "+" on a line; dragging over line numbers (or Shift+click) selects a range.
+// Changed images show Before / After pictures. Holding ⌘ (Ctrl elsewhere) underlines the
+// identifier under the pointer; a click on it asks for its definition.
 import type {
   ChatAttachment,
   DiffFileWire,
   DiffSide,
+  ImagePayload,
   InlineCommentInput,
   PendingComment,
   ReviewThread,
@@ -13,8 +16,10 @@ import type {
 } from '../protocol.ts'
 import { parsePatch, type DiffHunk, type DiffLine } from '../shared/diff.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
+import { wordAt } from '../shared/symbols.ts'
 import { autosize, h, icon } from './dom.ts'
 import { languageFor, renderTokens, tokenizeLines, type Token } from './highlight.ts'
+import { imageCompare, type ImagePane, type ImageSide } from './images.ts'
 import {
   anchorPending,
   anchorThreads,
@@ -34,7 +39,7 @@ import {
   wordDiff,
   type LineKey,
   type LineRange,
-  type Range
+  type Range as WordRange
 } from './review.ts'
 
 export interface CommentContext {
@@ -61,6 +66,133 @@ export interface DiffHost {
   noteComposer(el: HTMLTextAreaElement): void
   /** The file's lines at the diff's head commit (to expand unchanged lines), or null. */
   fileLines(path: string): Promise<string[] | null>
+  /** One side of a changed image file. */
+  imageSide(path: string, side: ImageSide): Promise<ImagePayload>
+  /** A stable key for an image side (its commit, side and path). */
+  imageKey(path: string, side: ImageSide): string
+  /** Opens the PR's files on GitHub (images too large to show here). */
+  openFilesOnGitHub(): void
+  /** ⌘/Ctrl+Click on an identifier in the code. */
+  goToDefinition(click: DefinitionClick): void
+}
+
+export interface DefinitionClick {
+  path: string
+  symbol: string
+  lineText: string
+  side: DiffSide
+  line: number
+}
+
+/** Image files whose diff shows the pictures. */
+export const IMAGE_PATH_RE = /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i
+
+// ------------------------------------------------------------------------------- ⌘/Ctrl hover
+
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+const HIGHLIGHT = 'prr-def'
+let modifierHeld = false
+let hovered: { root: HTMLElement; x: number; y: number } | null = null
+let keysWired = false
+
+function modifier(e: MouseEvent | KeyboardEvent): boolean {
+  return IS_MAC ? e.metaKey : e.ctrlKey
+}
+
+type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void }
+
+function highlights(): { registry: HighlightRegistry; Highlight: new (...ranges: Range[]) => unknown } | null {
+  const g = globalThis as unknown as { CSS?: { highlights?: HighlightRegistry }; Highlight?: new (...ranges: Range[]) => unknown }
+  return g.CSS?.highlights && g.Highlight ? { registry: g.CSS.highlights, Highlight: g.Highlight } : null
+}
+
+function clearHover(): void {
+  highlights()?.registry.delete(HIGHLIGHT)
+  document.querySelectorAll('.file-body.def-armed').forEach((el) => el.classList.remove('def-armed'))
+}
+
+/** The identifier under the pointer in a code cell of `root`, with its text range. */
+function symbolAt(root: HTMLElement, x: number, y: number): { tx: HTMLElement; word: string; range: Range } | null {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+  }
+  let node: Node | null = null
+  let offset = 0
+  if (doc.caretPositionFromPoint) {
+    const pos = doc.caretPositionFromPoint(x, y)
+    node = pos?.offsetNode ?? null
+    offset = pos?.offset ?? 0
+  } else if (doc.caretRangeFromPoint) {
+    const range = doc.caretRangeFromPoint(x, y)
+    node = range?.startContainer ?? null
+    offset = range?.startOffset ?? 0
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE) return null
+  const tx = node.parentElement?.closest('.tx') as HTMLElement | null
+  if (!tx || !root.contains(tx)) return null
+  const texts: Text[] = []
+  const walker = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT)
+  let lineOffset = -1
+  let before = 0
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    texts.push(n as Text)
+    if (n === node) lineOffset = before + offset
+    before += (n as Text).length
+  }
+  if (lineOffset < 0) return null
+  const hit = wordAt(tx.textContent ?? '', lineOffset)
+  if (!hit) return null
+  const range = document.createRange()
+  let pos = 0
+  let started = false
+  for (const text of texts) {
+    const end = pos + text.length
+    if (!started && hit.start < end) {
+      range.setStart(text, hit.start - pos)
+      started = true
+    }
+    if (started && hit.end <= end) {
+      range.setEnd(text, hit.end - pos)
+      break
+    }
+    pos = end
+  }
+  // Caret lookups snap to the nearest character: make sure the pointer is on the word itself.
+  const over = Array.from(range.getClientRects()).some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1)
+  return over ? { tx, word: hit.word, range } : null
+}
+
+function paintHover(root: HTMLElement, x: number, y: number): boolean {
+  const hit = symbolAt(root, x, y)
+  const hl = highlights()
+  if (!hit) {
+    clearHover()
+    return false
+  }
+  hl?.registry.set(HIGHLIGHT, new hl.Highlight(hit.range))
+  root.classList.add('def-armed')
+  return true
+}
+
+function wireModifierKeys(): void {
+  if (keysWired || typeof window === 'undefined') return
+  keysWired = true
+  const key = IS_MAC ? 'Meta' : 'Control'
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== key || modifierHeld) return
+    modifierHeld = true
+    if (hovered && hovered.root.isConnected) paintHover(hovered.root, hovered.x, hovered.y)
+  })
+  window.addEventListener('keyup', (e) => {
+    if (e.key !== key) return
+    modifierHeld = false
+    clearHover()
+  })
+  window.addEventListener('blur', () => {
+    modifierHeld = false
+    clearHover()
+  })
 }
 
 /** Lines above this wait for a click before drawing. */
@@ -206,7 +338,7 @@ export class FileDiff {
   private forceLoad = false
   private lang: string | null
   private tokens = new Map<DiffLine, Token[]>()
-  private marks = new Map<DiffLine, Range[]>()
+  private marks = new Map<DiffLine, WordRange[]>()
   /** Gap index (0..hunks.length) → how many unchanged lines are revealed there. */
   private revealed = new Map<number, number>()
   private fileText: string[] | null = null
@@ -224,6 +356,70 @@ export class FileDiff {
     this.el = h('div', { class: 'file-body' })
     this.el.addEventListener('click', (e) => this.onClick(e as MouseEvent))
     this.el.addEventListener('mousedown', (e) => this.onMouseDown(e as MouseEvent))
+    wireModifierKeys()
+    this.el.addEventListener('mousemove', (e) => this.onHover(e as MouseEvent))
+    this.el.addEventListener('mouseleave', () => {
+      hovered = null
+      clearHover()
+    })
+    // Capture: a ⌘/Ctrl+Click on a symbol never starts a selection or a comment.
+    this.el.addEventListener('mousedown', (e) => this.onDefinitionDown(e as MouseEvent), true)
+    this.el.addEventListener('click', (e) => this.onDefinitionClick(e as MouseEvent), true)
+  }
+
+  private onHover(e: MouseEvent): void {
+    hovered = { root: this.el, x: e.clientX, y: e.clientY }
+    if (!modifier(e)) {
+      if (this.el.classList.contains('def-armed')) clearHover()
+      return
+    }
+    modifierHeld = true
+    paintHover(this.el, e.clientX, e.clientY)
+  }
+
+  private onDefinitionDown(e: MouseEvent): void {
+    if (e.button !== 0 || !modifier(e) || !symbolAt(this.el, e.clientX, e.clientY)) return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
+  private onDefinitionClick(e: MouseEvent): void {
+    if (e.button !== 0 || !modifier(e)) return
+    const hit = symbolAt(this.el, e.clientX, e.clientY)
+    if (!hit) return
+    e.preventDefault()
+    e.stopPropagation()
+    const cell = hit.tx.closest('td[data-ti]') as HTMLElement | null
+    const target = cell ? this.targets[Number(cell.dataset.ti)] : undefined
+    clearHover()
+    this.host.goToDefinition({
+      path: target?.side === 'LEFT' && this.file.oldPath ? this.file.oldPath : this.file.path,
+      symbol: hit.word,
+      lineText: target?.line.text ?? hit.tx.textContent ?? '',
+      side: target?.side ?? 'RIGHT',
+      line: target?.n ?? 0
+    })
+  }
+
+  /** Before / After pictures of a changed image (only New or Deleted when one side is missing). */
+  private imagePreview(): HTMLElement {
+    const { file } = this
+    const pane = (side: ImageSide, label: string, tone: ImagePane['tone']): ImagePane => ({
+      side,
+      label,
+      tone,
+      key: this.host.imageKey(file.path, side),
+      load: () => this.host.imageSide(file.path, side)
+    })
+    const panes =
+      file.status === 'added'
+        ? [pane('after', t('img.new'), 'add')]
+        : file.status === 'deleted'
+          ? [pane('before', t('img.deleted'), 'del')]
+          : file.status === 'renamed' && !file.binary && this.hunks.length === 0
+            ? [pane('after', t('img.after'), 'plain')]
+            : [pane('before', t('img.before'), 'del'), pane('after', t('img.after'), 'add')]
+    return imageCompare(panes, { path: file.path, openOnGitHub: () => this.host.openFilesOnGitHub() })
   }
 
   get lineCount(): number {
@@ -283,6 +479,11 @@ export class FileDiff {
           outdated.map((t) => this.thread(t, true))
         )
       )
+    }
+    if (IMAGE_PATH_RE.test(file.path)) {
+      this.el.appendChild(this.imagePreview())
+      // An SVG is text: its diff follows the pictures.
+      if (file.binary || this.hunks.length === 0) return
     }
     if (file.binary) {
       this.el.appendChild(h('div', { class: 'file-note' }, t('dv.binary')))

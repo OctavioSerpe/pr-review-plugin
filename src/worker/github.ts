@@ -425,6 +425,60 @@ export class GitHub {
     )
   }
 
+  /** A file at a commit as the contents API gives it: its size, and its bytes (base64) when
+   *  GitHub includes them (files up to 1 MB). Null when the file is not there. */
+  async blobAt(ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<{ size: number; base64: string | null } | null> {
+    const segments = contentsPath(path)
+    if (!segments) throw new CommandError(t('w.badPath', { path }))
+    let raw: { size?: unknown; encoding?: unknown; content?: unknown; type?: unknown }
+    try {
+      raw = await this.ghJson([...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`], {
+        signal,
+        timeoutMs: 60_000
+      })
+    } catch (error) {
+      if (/\b404\b|Not Found/i.test((error as Error).message)) return null
+      throw error
+    }
+    if (raw.type !== undefined && raw.type !== 'file') return null
+    const size = num(raw.size)
+    const base64 = raw.encoding === 'base64' && typeof raw.content === 'string' && raw.content ? raw.content.replace(/\s+/g, '') : null
+    return { size, base64 }
+  }
+
+  /** The commit a PR's diff starts from: the merge base of its base branch and head. */
+  async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal): Promise<string | null> {
+    const out = await this.gh(
+      [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/compare/${/^[\w./-]+$/.test(base) ? base : encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'],
+      { signal, timeoutMs: 60_000 }
+    )
+    const sha = out.trim()
+    return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null
+  }
+
+  /** A commit's first parent. */
+  async parentOf(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string | null> {
+    const out = await this.gh([...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/commits/${sha}`, '--jq', '.parents[0].sha'], {
+      signal,
+      timeoutMs: 60_000
+    })
+    const parent = out.trim()
+    return /^[0-9a-f]{40,64}$/i.test(parent) ? parent : null
+  }
+
+  /** Paths of files in the repo (default branch) that mention `symbol`, from code search. */
+  async searchCode(ref: RepoRef, symbol: string, signal?: AbortSignal): Promise<string[]> {
+    if (!/^[A-Za-z_$][\w$]{0,100}$/.test(symbol)) return []
+    const out = await this.gh(
+      [...this.apiArgs(ref), '-X', 'GET', 'search/code', '-f', `q=${symbol} repo:${ref.owner}/${ref.repo}`, '-f', 'per_page=20', '--jq', '.items[].path'],
+      { signal, timeoutMs: 20_000 }
+    )
+    return out
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((s) => s && contentsPath(s) !== null)
+  }
+
   /** `gh pr merge` with the chosen method. Text goes as one `--flag=value` token or on stdin. */
   async merge(
     ref: RepoRef,

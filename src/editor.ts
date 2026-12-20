@@ -5,6 +5,7 @@ import { t } from './shared/i18n.ts'
 import { parsePointer } from './shared/keys.ts'
 import { reportLocale, watchTheme, wireLinks } from './ui/bridge.ts'
 import { h, icon } from './ui/dom.ts'
+import { watchImages } from './ui/images.ts'
 import { PrView } from './ui/prView.ts'
 import { injectStyles } from './ui/styles.ts'
 
@@ -13,6 +14,7 @@ watchTheme()
 const root = h('div', { id: 'root' })
 document.body.appendChild(root)
 wireLinks(document.body)
+watchImages(document.body)
 
 let view: PrView | null = null
 let shown = ''

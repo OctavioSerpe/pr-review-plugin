@@ -1,11 +1,13 @@
 // The Linear-style PR view shared by the custom editor tab and the panel: a compact header, the
 // Overview (description, commits, activity, metadata rail) and Diff tabs, Merge / Review actions,
-// and the agent chat, which opens from anywhere and keeps its state while hidden.
+// and the agent chat, which opens from anywhere and keeps its state while hidden. The right
+// pane also holds the Go to Definition peek, as a tab next to the agent.
 import type {
   AgentChoice,
   ChatAttachment,
   ChecksSummary,
   DiffFileWire,
+  ImagePayload,
   InlineCommentInput,
   MergeMethod,
   PendingComment,
@@ -19,7 +21,8 @@ import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { ChatView } from './chatView.ts'
-import { FileDiff, threadElement, type CommentContext, type DiffHost } from './diffView.ts'
+import { DefinitionView } from './definitionView.ts'
+import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
 import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, type Child } from './dom.ts'
 import { renderMarkdown } from './markdown.ts'
 import {
@@ -179,6 +182,15 @@ export class PrView {
   private nav: HTMLElement
   private main: HTMLElement
   private chatPane: HTMLElement
+  private paneTabs: HTMLElement
+  private defView: DefinitionView
+  /** Which tab of the right pane shows, and whether a definition is open in it. */
+  private paneTab: 'agent' | 'definition' = 'agent'
+  private defOpen = false
+  /** The pane was closed before the definition opened it: closing the definition closes it. */
+  private defOpenedPane = false
+  private defSeq = 0
+  private imageCache = new Map<string, Promise<ImagePayload>>()
   private resizer: HTMLElement
   private filesMain: HTMLElement | null = null
   private observer: IntersectionObserver | null = null
@@ -214,7 +226,18 @@ export class PrView {
         (await request('pr.agentWorkspace', { repo: opts.repo, headRefName: this.pr?.headRefName })).workspace,
       close: () => this.toggleChat(false)
     })
-    this.chatPane.appendChild(this.chat.el)
+    this.paneTabs = h('div', { class: 'pane-tabs', role: 'tablist', hidden: true })
+    this.defView = new DefinitionView({
+      open: (workspaceId, path) => this.openInOrca(workspaceId, path),
+      ask: (att) => {
+        this.paneTab = 'agent'
+        this.renderPane()
+        this.chat.attach(att)
+      },
+      close: () => this.closeDefinition()
+    })
+    this.defView.el.hidden = true
+    this.chatPane.append(this.paneTabs, this.chat.el, this.defView.el)
     this.wireResizer()
     document.addEventListener('mousedown', this.onDocDown, true)
     document.addEventListener('keydown', this.onDocKey)
@@ -564,6 +587,10 @@ export class PrView {
   }
 
   private askAgent(att: ChatAttachment): void {
+    if (this.paneTab !== 'agent') {
+      this.paneTab = 'agent'
+      this.renderPane()
+    }
     this.toggleChat(true)
     this.chat.attach(att)
   }
@@ -643,20 +670,156 @@ export class PrView {
   }
 
   /** Opens or closes the agent without redrawing it (its scroll and draft stay). */
-  private toggleChat(open = !this.prefs.chatOpen): void {
+  private toggleChat(open = !this.prefs.chatOpen, focus = true): void {
     if (open === this.prefs.chatOpen) {
-      if (open) this.chat.focus()
+      if (open && focus) this.focusPane()
       return
     }
     const before = this.effectiveMode()
     this.prefs.chatOpen = open
+    if (!open && this.defOpen) {
+      // Closing the pane drops the definition peek; the chat keeps its state.
+      this.defOpen = false
+      this.defOpenedPane = false
+      this.paneTab = 'agent'
+      this.renderPane()
+    }
     void save(PREFS_KEY, this.prefs)
     this.layout()
     this.renderNav()
-    if (open) this.chat.focus()
+    if (open && focus) this.focusPane()
     if (this.tab === 'overview') this.applyRail()
     else if (before !== this.effectiveMode()) this.redrawDiffs()
     else this.updateToolbar()
+  }
+
+  /** The Agent button and ⌘/Ctrl+J: back to the agent tab when the definition shows, else
+   *  open or close the pane. */
+  private showAgent(): void {
+    if (this.prefs.chatOpen && this.defOpen && this.paneTab === 'definition') {
+      this.paneTab = 'agent'
+      this.renderPane()
+      this.chat.focus()
+      return
+    }
+    this.toggleChat()
+  }
+
+  private focusPane(): void {
+    if (this.paneTab === 'definition' && this.defOpen) this.defView.focus()
+    else this.chat.focus()
+  }
+
+  /** The tabs over the right pane (only while a definition is open) and which body shows. */
+  private renderPane(): void {
+    const showDef = this.defOpen && this.paneTab === 'definition'
+    this.chat.el.hidden = showDef
+    this.defView.el.hidden = !showDef
+    this.paneTabs.hidden = !this.defOpen
+    if (!this.defOpen) {
+      this.paneTabs.replaceChildren()
+      return
+    }
+    const tab = (id: 'agent' | 'definition', ...children: (Node | string)[]) =>
+      h(
+        'button',
+        {
+          class: `pane-tab${this.paneTab === id ? ' on' : ''}`,
+          role: 'tab',
+          'aria-selected': this.paneTab === id ? 'true' : 'false',
+          onClick: () => {
+            if (this.paneTab === id) return
+            this.paneTab = id
+            this.renderPane()
+            this.focusPane()
+          }
+        },
+        ...children
+      )
+    this.paneTabs.replaceChildren(
+      tab('agent', icon('agent', 13), t('def.tabAgent')),
+      tab('definition', icon('braces', 13), h('span', { class: 'mono ellipsis' }, this.defView.symbol ?? t('def.tabDefinition'))),
+      h(
+        'button',
+        { class: 'icon-btn sm pane-tab-x', title: t('def.closeEsc'), 'aria-label': t('def.closeDefinition'), onClick: () => this.closeDefinition() },
+        icon('x', 12)
+      )
+    )
+  }
+
+  /** ⌘/Ctrl+Click in the diff: the definition opens in the right pane, next to the agent. */
+  private goToDefinition(click: DefinitionClick): void {
+    const seq = ++this.defSeq
+    if (!this.prefs.chatOpen) {
+      this.defOpenedPane = true
+      this.toggleChat(true, false)
+    }
+    this.defOpen = true
+    this.paneTab = 'definition'
+    this.defView.loading(click.symbol)
+    this.renderPane()
+    this.defView.focus()
+    request(
+      'code.definition',
+      {
+        repo: this.opts.repo,
+        number: this.opts.number,
+        path: click.path,
+        symbol: click.symbol,
+        lineText: click.lineText,
+        side: click.side,
+        ...(this.pr?.headRefOid ? { headOid: this.pr.headRefOid } : {}),
+        ...(this.commit ? { commit: this.commit } : {})
+      },
+      { timeoutMs: 45_000 }
+    )
+      .then((result) => {
+        if (seq === this.defSeq && this.defOpen) this.defView.show(result)
+      })
+      .catch((error) => {
+        if (seq === this.defSeq && this.defOpen) this.defView.failed(click.symbol, errorText(error))
+      })
+  }
+
+  private closeDefinition(): void {
+    if (!this.defOpen) return
+    this.defSeq++
+    this.defOpen = false
+    this.paneTab = 'agent'
+    this.renderPane()
+    if (this.defOpenedPane) {
+      this.defOpenedPane = false
+      this.toggleChat(false)
+    }
+  }
+
+  private async openInOrca(workspaceId: string, path: string): Promise<void> {
+    try {
+      await request('code.open', { workspaceId, path }, { timeoutMs: 20_000 })
+    } catch (error) {
+      toast(t('def.openFailed', { error: errorText(error) }), 'error')
+    }
+  }
+
+  private imageSide(path: string, side: 'before' | 'after'): Promise<ImagePayload> {
+    const file = this.currentFiles().find((f) => f.path === path)
+    const target = side === 'before' && file?.oldPath ? file.oldPath : path
+    const key = this.imageKey(path, side)
+    let hit = this.imageCache.get(key)
+    if (!hit) {
+      hit = request(
+        'pr.imageDiff',
+        { repo: this.opts.repo, number: this.opts.number, path: target, side, ...(this.commit ? { commit: this.commit } : {}) },
+        { timeoutMs: 60_000 }
+      )
+      hit.catch(() => this.imageCache.delete(key))
+      this.imageCache.set(key, hit)
+    }
+    return hit
+  }
+
+  private imageKey(path: string, side: 'before' | 'after'): string {
+    return `img:${this.opts.repo}#${this.opts.number}@${this.commit ?? this.pr?.headRefOid ?? ''}:${side}:${path}`
   }
 
   private wireResizer(): void {
@@ -695,10 +858,15 @@ export class PrView {
       this.setPop(null)
       return
     }
+    if (e.key === 'Escape' && this.defOpen && this.paneTab === 'definition') {
+      e.preventDefault()
+      this.closeDefinition()
+      return
+    }
     // ⌘/Ctrl+J toggles the agent from anywhere in the view.
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
       e.preventDefault()
-      this.toggleChat()
+      this.showAgent()
     }
   }
 
@@ -795,7 +963,7 @@ export class PrView {
           class: `btn btn-sm agent-btn${this.prefs.chatOpen ? ' on' : ''}`,
           title: this.prefs.chatOpen ? t('pr.closeAgent') : t('pr.openAgent'),
           'aria-pressed': this.prefs.chatOpen ? 'true' : 'false',
-          onClick: () => this.toggleChat()
+          onClick: () => this.showAgent()
         },
         icon('agent', 13),
         t('pr.agent')
@@ -1478,7 +1646,13 @@ export class PrView {
     askAgent: (att) => this.askAgent(att),
     renderComment: (c: ThreadComment, ctx?: CommentContext) => this.commentEl(c, undefined, ctx),
     noteComposer: (el) => (this.lastComposer = el),
-    fileLines: (path) => this.fileLines(path)
+    fileLines: (path) => this.fileLines(path),
+    imageSide: (path, side) => this.imageSide(path, side),
+    imageKey: (path, side) => this.imageKey(path, side),
+    openFilesOnGitHub: () => {
+      if (this.pr?.url) void openExternal(`${this.pr.url}/files`)
+    },
+    goToDefinition: (click) => this.goToDefinition(click)
   }
 
   private isCollapsed(path: string): boolean {
@@ -1649,7 +1823,9 @@ export class PrView {
             ),
             h('div', { class: 'menu-sep' }),
             h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(true) } }, icon('expand-up', 13), h('span', { class: 'grow' }, t('diff.collapseAll'))),
-            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(false) } }, icon('expand-down', 13), h('span', { class: 'grow' }, t('diff.expandAll')))
+            h('button', { class: 'menu-item', onClick: () => { this.pop = null; this.collapseAll(false) } }, icon('expand-down', 13), h('span', { class: 'grow' }, t('diff.expandAll'))),
+            h('div', { class: 'menu-sep' }),
+            h('div', { class: 'menu-hint' }, icon('braces', 12), t('def.hint', { key: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl' }))
           )
         : null
     replace(
@@ -1695,7 +1871,7 @@ export class PrView {
         ? h(
             'span',
             { class: 'tb-group', title: t('diff.jumpComments') },
-            h('span', { class: 'tb-label' }, icon('comment', 13), comments.length > 0 && this.commentIdx >= 0 ? `${this.commentIdx + 1}/${comments.length}` : `${comments.length}`, this.compact ? null : t('diff.commentsSuffix')),
+            h('span', { class: 'tb-label' }, icon('comment', 13), comments.length > 0 && this.commentIdx >= 0 ? `${this.commentIdx + 1}/${comments.length}` : `${comments.length}`, this.compact ? null : t(comments.length === 1 ? 'diff.commentsSuffixOne' : 'diff.commentsSuffix')),
             h('button', { class: 'icon-btn xs', title: t('diff.prevComment'), 'aria-label': t('diff.prevComment'), onClick: () => this.stepComment(-1) }, icon('chevron-up', 13)),
             h('button', { class: 'icon-btn xs', title: t('diff.nextComment'), 'aria-label': t('diff.nextComment'), onClick: () => this.stepComment(1) }, icon('chevron-down', 13))
           )

@@ -1,7 +1,7 @@
 // The worker's handlers over a mock Orca host, with `gh`, `git` and `claude` faked: every
 // GitHub call is checked for its exact argv and stdin body.
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -650,6 +650,37 @@ test('pr.openEditor reports when there is no focused workspace', async () => {
   const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
   assert.equal(out.opened, false)
   assert.ok(out.reason)
+  await mounted.deactivate()
+})
+
+test('code.open opens a file only inside a listed local workspace', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'a.ts'), 'export const a = 1\n')
+    const wsId = `repo-1::${dir}`
+    const w = worker(gitRoutes(dir), { host: workspaceHost({}, dir, wsId) })
+    const mounted = await w.mount()
+    assert.deepEqual(await mounted.request('code.open', { workspaceId: wsId, path: 'src/a.ts' }), { opened: true })
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: wsId, path: 'src/a.ts' }])
+    await assert.rejects(mounted.request('code.open', { workspaceId: wsId, path: '../outside.ts' }), hasCode('invalid_params'))
+    await assert.rejects(mounted.request('code.open', { workspaceId: wsId, path: 'src/missing.ts' }), hasCode('not_found'))
+    await assert.rejects(mounted.request('code.open', { workspaceId: 'repo-9::/elsewhere', path: 'src/a.ts' }), hasCode('not_found'))
+    await assert.rejects(mounted.request('code.open', { workspaceId: 'ssh-1::/srv/demo', path: 'src/a.ts' }), hasCode('not_found'))
+    assert.equal(paramsOf(mounted.host, 'editor.open').length, 1)
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('media.fetchImage refuses other schemes and private addresses', async () => {
+  const w = worker([])
+  const mounted = await w.mount()
+  await assert.rejects(mounted.request('media.fetchImage', { url: 'file:///etc/passwd' }), hasCode('invalid_params'))
+  await assert.rejects(mounted.request('media.fetchImage', { url: 'http://127.0.0.1:8080/a.png' }), hasCode('permission_denied'))
+  await assert.rejects(mounted.request('media.fetchImage', { url: 'http://[::1]/a.png' }), hasCode('permission_denied'))
+  await assert.rejects(mounted.request('media.fetchImage', { url: 'http://localhost/a.png' }), hasCode('permission_denied'))
   await mounted.deactivate()
 })
 
