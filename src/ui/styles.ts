@@ -1026,7 +1026,7 @@ button.repo-chip:hover { border-color: color-mix(in srgb, var(--rc) 45%, transpa
 button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: transparent; }
 .bh-wrap { max-width: 1180px; margin: 0 auto; padding: 14px 18px 60px; display: flex; flex-direction: column; gap: 12px; }
 .bh-add .input { height: 34px; }
-.bh-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.bh-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); container-type: inline-size; }
 .bh-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; min-height: 52px; border-bottom: 1px solid var(--line); position: relative; cursor: pointer; transition: background-color .1s; }
 .bh-row:last-child { border-bottom: 0; }
 .bh-row:hover, .bh-row:focus-visible { background: var(--surface); outline: none; }
@@ -1038,17 +1038,26 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bh-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bh-text .skeleton { margin: 3px 0; }
 .bh-title-text { font-weight: 520; }
-.bh-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted-fg); min-width: 0; }
+.bh-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted-fg); min-width: 0; white-space: nowrap; overflow: hidden; }
 .bh-meta .avatar { font-size: 8px; }
 .bh-badges { display: flex; align-items: center; gap: 4px; flex: none; }
 .bh-sk-dot { width: 15px; height: 15px; border-radius: 50%; margin: 0; flex: none; }
-.bh-actions { display: flex; gap: 1px; flex: none; opacity: 0; transition: opacity .1s; }
-.bh-row:hover .bh-actions, .bh-row:focus-within .bh-actions, .bh-row.error .bh-actions { opacity: 1; }
+/* Row actions float over the right end on hover, so they take no width from the title. */
+.bh-actions { display: flex; gap: 1px; flex: none; opacity: 0; pointer-events: none; transition: opacity .1s; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); padding: 2px 2px 2px 18px; background: linear-gradient(to right, transparent, var(--surface) 16px); }
+.bh-row:hover .bh-actions, .bh-row:focus-within .bh-actions { opacity: 1; pointer-events: auto; }
+.bh-row.error .bh-actions, .bh-row.loading .bh-actions { position: static; transform: none; padding: 0; background: none; opacity: 1; pointer-events: auto; }
+.bh-row.loading .bh-actions { opacity: 0; pointer-events: none; }
+.bh-row.loading:hover .bh-actions, .bh-row.loading:focus-within .bh-actions { opacity: 1; pointer-events: auto; }
 .bh-remove:hover { color: var(--red); }
-.prv.compact .bh-badges .badge:not(:first-child), .prv.compact .bh-row .stat { display: none; }
-@media (max-width: 1100px) { .bh-row .stat { display: none; } }
-.crumb { color: var(--muted-fg); }
-.crumb:hover { color: var(--fg); }
+.prv.compact .bh-review, .prv.compact .bh-row .stat { display: none; }
+/* As the list narrows, drop the stat first, then the state badge (the row icon shows it). */
+@container (max-width: 860px) { .bh-row .stat { display: none; } }
+@container (max-width: 760px) { .bh-state { display: none; } }
+.bh-hint { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted-fg); font-size: 12px; text-align: left; background: none; cursor: text; }
+.bh-hint:hover { color: var(--fg); border-color: var(--muted-fg); }
+.bh-hint[hidden] { display: none; }
+.crumb { color: var(--fg); border: 1px solid var(--line); background: var(--surface); font-weight: 520; }
+.crumb:hover { border-color: var(--muted-fg); }
 `
 
 export function injectStyles(): void {

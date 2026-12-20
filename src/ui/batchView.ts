@@ -19,6 +19,8 @@ interface BatchPrefs {
 
 const PREFS_KEY = 'prefs:batch'
 const COMPACT_BELOW = 900
+/** The paste tip shows under lists of at most this many PRs. */
+const HINT_UP_TO = 10
 
 /** The group chat's quick prompts. */
 export function batchQuickPrompts(): QuickPrompt[] {
@@ -63,6 +65,7 @@ export class BatchView {
   private addText = ''
   private prefs: BatchPrefs = { chatOpen: true, chatWidth: 420 }
   private compact = false
+  private hintEl: HTMLElement | null = null
   private width = 1200
   private hub: HTMLElement
   private top: HTMLElement
@@ -582,11 +585,14 @@ export class BatchView {
   }
 
   private renderMain(): void {
-    replace(this.main, h('div', { class: 'bh-wrap' }, this.addBar(), this.listEl))
+    this.hintEl = h('button', { class: 'bh-hint', type: 'button', onClick: () => this.main.querySelector<HTMLInputElement>('.bh-add input')?.focus() }, icon('clipboard', 14), h('span', null, t('batch.hint')))
+    replace(this.main, h('div', { class: 'bh-wrap' }, this.addBar(), this.listEl, this.hintEl))
     this.renderList()
   }
 
   private renderList(): void {
+    // A short list leaves room to say how to add many PRs at once; a long one does not need it.
+    if (this.hintEl) this.hintEl.hidden = this.prs.length > HINT_UP_TO
     if (this.prs.length === 0) {
       replace(this.listEl, h('div', { class: 'empty' }, icon('list', 22), h('div', null, t('batch.empty'))))
       return
@@ -701,9 +707,15 @@ export class BatchView {
         h('div', { class: 'bh-title-text ellipsis', title: pr.title }, pr.title),
         h('div', { class: 'bh-meta' }, avatar(pr.author, 14), h('span', null, pr.author), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted', title: pr.updatedAt }, relTime(pr.updatedAt)))
       ),
-      h('div', { class: 'bh-badges' }, stateBadge(pr), checks, reviewBadge(pr.reviewDecision)),
+      // An open PR needs no state badge: the row icon already shows it.
+      h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, tag(reviewBadge(pr.reviewDecision), 'bh-review')),
       stat(pr.additions, pr.deletions),
       this.actions(p)
     )
   }
+}
+
+function tag<T extends Element | null>(el: T, cls: string): T {
+  el?.classList.add(cls)
+  return el
 }

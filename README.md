@@ -12,15 +12,39 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 ### At a glance
 
+- **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
 - **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
 - **Squash, merge or rebase** with an editable commit message.
 - **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context.
-- **Multi-PR Batch Hub:** paste several PR links at once (a Slack message, a list) and review them in one tab, with counters, filters and one agent chat for the whole group.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
 - **Dark, Light and Auto** themes, and an **English & Spanish** UI.
+
+## Multi-PR Batch Hub & Cross-Repo Agent Chat
+
+**Paste a whole Slack message with PR links across backend, web and mobile, then review and chat across all of them in one place.**
+
+![Batch Hub: eight PRs from five repositories with checks, review and size, and the agent finding a header mismatch between two PRs and giving a merge order](assets/screenshot-batch-hub.png)
+
+Copy a message with several PR links, for example a Slack thread asking for reviews of a release, and press `Cmd+Option+Shift+P`, or paste it into the panel's open bar. PR Review finds every GitHub PR link and `owner/repo#123` in the text, keeps their order and drops repeats. One PR opens directly, as always. Two or more open a **Batch Hub**: one tab for the whole group.
+
+- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
+- **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
+- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, review decision and `+additions −deletions`. In a narrow tab the less important badges hide first. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
+- **Row buttons** (on hover): open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
+- **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
+- **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
+
+**Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group.
+
+![A PR opened from the Batch Hub: the All PRs (8) button, the diff with its file tree, and the PR's agent chat](assets/screenshot-batch-drilldown.png)
+
+**Cross-repo agent chat.** The agent beside the hub sees the whole group: each PR's repository, number, title, description, changed files and a trimmed diff summary, kept within a size budget. Ask whether the clients match a new API contract, what breaks if one PR merges first, or for a release note covering everything. It uses the same agent, model and effort picker as a PR chat. The group's history is saved separately from each PR's own chat.
+
+- Quick prompts: **Summarize all PRs**, **Check cross-repo consistency** and **Suggest merge order**.
+- Type `@` to pick any PR of the group (`repo#number`). That PR's full diff goes with your next message, as a chip.
 
 ## Unified Multi-Agent Chat & Model/Effort Switcher (`Cmd+J` / `Cmd+.`)
 
@@ -38,32 +62,13 @@ orca plugin install OctavioSerpe/pr-review-plugin
   - It reads `.../pull/123` links, including `/files`, `#discussion_r…` and `#issuecomment-…`, and `owner/repo#123`, even with other text around them.
   - The PR opens in a full PR Review tab, in the active workspace by default. The **Where to open PR tabs** setting can send it to a workspace of the PR's repository instead (see [Settings](#settings)).
   - Wherever the tab is, the agent chat and Go to Definition use a local checkout of the PR's repository when Orca has one.
-  - With **several** PR links on the clipboard, they open together in a [Batch Hub](#multi-pr-batch-hub--global-agent-chat), or in a tab each.
+  - With **several** PR links on the clipboard, they open together in a [Batch Hub](#multi-pr-batch-hub--cross-repo-agent-chat), or in a tab each.
 - **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
   - The color follows its checks: green when they pass, red when one fails, and yellow while they run or for a draft.
   - Hover over it for the PR title and checks. Click it, or press `Cmd+Option+Shift+R` (`Ctrl+Alt+Shift+R`), to open the PR in PR Review.
 - **Open bar in the panel.** The top of the PR Review panel has a full-width bar for any PR link or `owner/repo#123`. Paste one and press Enter, or click **Open**, and the PR opens in a tab. Paste several (even a whole multiline Slack message) and the button reads **Open N PRs**. The clipboard button next to it opens the PR links you copied in one click.
 - **Filter the list.** The search box below the bar filters the list by title, author or `#number`. In a narrow panel it moves to its own line.
 - Orca already uses `Cmd+Option+P` (collapse all projects) and `Cmd+Option+R` (rename workspace), so these shortcuts add Shift.
-
-## Multi-PR Batch Hub & Global Agent Chat
-
-![Batch Hub: six PRs from four repositories with state, checks, review and size, one row that failed to load, and the group agent chat suggesting a merge order](assets/screenshot-batch-hub.png)
-
-Copy a message with several PR links, for example a Slack thread asking for reviews, and press `Cmd+Option+Shift+P`, or paste it into the panel's open bar. PR Review finds every GitHub PR link and `owner/repo#123` in the text, keeps their order and drops repeats. One PR opens directly, as always. Two or more open a **Batch Hub**: one tab for the whole group.
-
-- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
-- **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
-- **Rows:** repository badge, `#number`, title, author, state (Open, Draft, Merged or Closed), checks, review decision and `+additions −deletions`. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
-- **Click a row** to open the full PR view in the same tab. **← All PRs (N)** takes you back to the hub.
-- **Row buttons:** open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
-- **Add PR URL…** adds more PRs (one link or several). The hub remembers its PRs and title.
-- **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
-
-**Global agent chat.** The agent beside the hub sees the whole group: each PR's repository, number, title, description, changed files and a trimmed diff summary, kept within a size budget. It uses the same agent, model and effort picker as a PR chat. The group's history is saved separately from each PR's own chat.
-
-- Quick prompts: **Summarize all PRs**, **Check cross-repo consistency** and **Suggest merge order**.
-- Type `@` to pick any PR of the group (`repo#number`). That PR's full diff goes with your next message, as a chip.
 
 ## Linear-Style Split & Unified Diffs
 
@@ -75,7 +80,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 ## Recursive `Cmd+Click` Go to Definition (Side Peek)
 
-![Dark diff with take underlined under Cmd, next to the Go to Definition peek with three tabs, back and forward, the TokenBucket code with its line marked, Expand 30 lines, Full file, Open in Orca and Ask agent](assets/screenshot-go-to-definition.png)
+![Dark diff with take underlined under Cmd, and the Go to Definition peek: three tabs, back and forward, TokenBucket code, Expand, Full file and Open in Orca](assets/screenshot-go-to-definition.png)
 
 - Hold `Cmd` (`Ctrl` on Windows and Linux) over a diff and names underline. Click one to peek its definition in the right pane, next to the agent chat.
 - **Recursive, in tabs:** `Cmd`+Click a name inside the peek too. Its definition opens in a new tab, so you can follow `A → B → C` and keep every step open. Each tab shows the file icon and the symbol; close it with `×`, a middle click or `Esc`.

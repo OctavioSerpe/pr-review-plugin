@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, a Multi-PR Batch Hub with one agent chat for several pasted PR links, and quick actions to open copied PR links or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
@@ -17,6 +17,12 @@
     "alt": "PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas."
   },
   "screenshots": [
+    {
+      "path": "assets/screenshot-batch-hub.png",
+      "alt": "Dark Batch Hub: eight PRs from five repos with checks, reviews and size, and the agent chat finding a header mismatch between two PRs and a merge order.",
+      "caption": "Multi-PR Batch Hub: review PRs across repos with one cross-repo agent chat.",
+      "theme": "dark"
+    },
     {
       "path": "assets/screenshot-agent-switcher.png",
       "alt": "Dark agent chat with answers from Claude and Codex, the agent, model and effort picker open, and file and line chips in the input.",
@@ -39,12 +45,6 @@
       "path": "assets/screenshot-merge-flow.png",
       "alt": "Dark PR overview with the Squash & merge form open: commit title, a message built from the commits, and the delete-branch option.",
       "caption": "Squash, merge or rebase from the PR tab, with an editable commit message.",
-      "theme": "dark"
-    },
-    {
-      "path": "assets/screenshot-overview-dark.png",
-      "alt": "Dark PR overview: Markdown description with an inline load-test chart, and status, reviewers, checks and changed files on the side.",
-      "caption": "Overview with inline images, status, reviewers, checks and files.",
       "theme": "dark"
     },
     {
