@@ -20,6 +20,17 @@ The interface text is currently in Spanish. The screenshots show a made-up repos
 - Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
 - `Cmd+J` opens the chat and `Cmd+.` opens the picker. "Launch agent in workspace" starts a full agent session when you want code changed.
 
+## Quick Actions: Open Any PR in a Second
+
+- **Copied link to PR tab.** Copy a GitHub PR link from anywhere, such as an agent chat, Slack or the browser. Then press `Cmd+Option+Shift+P` (`Ctrl+Alt+Shift+P` on Windows and Linux), or run **PR Review: Open PR from clipboard** from `Cmd+K`.
+  - It reads `.../pull/123` links, including `/files`, `#discussion_r…` and `#issuecomment-…`, and `owner/repo#123`, even with other text around them.
+  - The PR opens in a full PR Review tab. If Orca has a workspace for that repository, the tab opens there, so the agent chat runs in its folder. If not, it opens in the active workspace.
+- **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
+  - The color follows its checks: green when they pass, red when one fails, and yellow while they run or for a draft.
+  - Hover over it for the PR title and checks. Click it, or press `Cmd+Option+Shift+R` (`Ctrl+Alt+Shift+R`), to open the PR in PR Review.
+- **Paste a link in the panel.** Paste a PR link or `owner/repo#123` into the search box or the repository box of the PR Review panel, then press Enter. The PR opens in a tab.
+- Orca already uses `Cmd+Option+P` (collapse all projects) and `Cmd+Option+R` (rename workspace), so these shortcuts add Shift.
+
 ## Linear-Style Split & Unified Diffs
 
 ![Dark split diff with syntax and word-level highlights, a file tree with file-type icons, and an inline comment](assets/screenshot-diff-dark.png)
@@ -82,6 +93,8 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 
 | Shortcut | Action |
 | --- | --- |
+| ⌘ + ⌥ + ⇧ + P (Ctrl + Alt + Shift + P) | Open the PR link on the clipboard in PR Review, from anywhere in Orca |
+| ⌘ + ⌥ + ⇧ + R (Ctrl + Alt + Shift + R) | Open the PR of the active workspace's branch |
 | ⌘/Ctrl + J | Open or close the agent chat in a PR tab |
 | ⌘/Ctrl + . | Open the agent / model / effort picker from the chat input |
 | `@` in the chat input | Attach a PR file |
@@ -91,6 +104,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 ## How It Works (Local & Private)
 
 - GitHub calls run through your local `gh` login, from the plugin's worker. The UI frames never touch the network.
+- The plugin reads the clipboard only when you run **Open PR from clipboard**. It uses `pbpaste` on macOS, `wl-paste`, `xclip` or `xsel` on Linux, and `Get-Clipboard` on Windows, with no shell.
 - Each chat message is one headless, read-only turn of the agent CLI on your machine (for example, Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit` and Codex with `-s read-only`).
 - Chat history, pending comments, reviewed files and preferences stay in the plugin's own Orca storage.
 

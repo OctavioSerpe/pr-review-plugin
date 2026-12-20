@@ -342,10 +342,12 @@ declare module 'orca' {
       input: { repo: string; threadId: string; resolved: boolean }
       output: { ok: true; isResolved: boolean }
     }
-    /** Writes the pointer file and opens the PR in a main editor tab. */
+    /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` puts the
+     *  tab in a local workspace of the PR's repo when there is one (a pasted link); the default
+     *  keeps the focused workspace. `noWorkspace` means Orca has no local workspace at all. */
     'pr.openEditor': {
-      input: { repo: string; number: number; title?: string; url?: string }
-      output: { opened: boolean; reason?: string; path?: string; workspaceId?: string }
+      input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused' }
+      output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean }
     }
     /** The local workspace an agent would run in for this PR, if any. */
     'pr.agentWorkspace': {
@@ -389,5 +391,7 @@ declare module 'orca' {
     'chat.delta': { runId: string; key: string; seq: number; delta: string; activity?: string }
     'chat.done': { runId: string; key: string; message: ChatMessage; sessionId: string | null }
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }
+    /** A PR a command could not open in a tab (no local workspace): the panel shows it. */
+    'pr.open': { repo: string; number: number }
   }
 }

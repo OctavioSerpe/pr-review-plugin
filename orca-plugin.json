@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.1.2",
-  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline and multi-line comments with suggestions, reviews, merges, and a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR.",
+  "version": "0.2.0",
+  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline and multi-line comments with suggestions, reviews, merges, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) beside every PR, and quick actions to open a copied PR link or the current branch's PR.",
   "author": {
     "name": "Octavio Serpe",
     "url": "https://github.com/OctavioSerpe"
@@ -81,6 +81,44 @@
         "entry": "src/editor.ts",
         "priority": "default",
         "frame": "isolated"
+      }
+    ],
+    "commands": [
+      {
+        "id": "pr-review.openFromClipboard",
+        "title": "PR Review: Open PR from clipboard",
+        "when": "global"
+      },
+      {
+        "id": "pr-review.openCurrentBranch",
+        "title": "PR Review: Open current branch PR",
+        "when": "workspace"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "pr-review.openFromClipboard",
+        "key": "Mod+Alt+Shift+P",
+        "when": "global"
+      },
+      {
+        "command": "pr-review.openCurrentBranch",
+        "key": "Mod+Alt+Shift+R",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "current-pr",
+        "icon": "branch",
+        "alignment": "right",
+        "command": "pr-review.openCurrentBranch",
+        "tooltip": "Open current branch PR in PR Review"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ],
     "settings": [

@@ -1,7 +1,7 @@
 // The sidebar panel: repo picker (follows the focused workspace), filters, search and the PR list.
 // A click opens the PR in a main editor tab (custom editor) or, failing that, right here.
 import type { PrSummary, RepoContext, RepoOption } from '../protocol.ts'
-import { parsePrUrl, parseRepoSlug, repoSlug } from '../shared/keys.ts'
+import { findPrRef, parseRepoSlug, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
 import { checksBadge, PrView, reviewBadge } from './prView.ts'
@@ -16,6 +16,10 @@ interface PanelPrefs {
 }
 
 const PREFS_KEY = 'prefs:panel'
+/** Same key as the worker's PENDING_OPEN_KEY: a PR a command could not open in a tab. */
+const PENDING_OPEN_KEY = 'pendingOpen'
+/** A handed-over PR older than this is stale and ignored. */
+const PENDING_OPEN_MAX_AGE_MS = 10 * 60_000
 
 export function filterPrs(prs: PrSummary[], filter: Filter, search: string): PrSummary[] {
   const q = search.trim().toLowerCase().replace(/^#/, '')
@@ -61,9 +65,47 @@ export class PanelApp {
     const stored = await load<Partial<PanelPrefs>>(PREFS_KEY, {})
     this.prefs = { ...this.prefs, ...stored }
     this.render()
+    // A command that found no local workspace hands its PR here: now, or on the next start.
+    orca.plugin.on('pr.open', ({ repo, number }) => {
+      void save(PENDING_OPEN_KEY, null)
+      this.showHandedPr(repo, number)
+    })
     await this.loadContext(true)
     const onWorkspace = debounce(() => void this.loadContext(false), 350)
     orca.on('workspace.changed', () => onWorkspace())
+    const pending = await load<{ repo?: unknown; number?: unknown; at?: unknown } | null>(PENDING_OPEN_KEY, null)
+    if (pending) {
+      void save(PENDING_OPEN_KEY, null)
+      const fresh = typeof pending.at === 'number' && Date.now() - pending.at < PENDING_OPEN_MAX_AGE_MS
+      if (fresh && typeof pending.repo === 'string' && typeof pending.number === 'number') this.showHandedPr(pending.repo, pending.number)
+    }
+  }
+
+  private showHandedPr(repo: string, number: number): void {
+    const ref = parseRepoSlug(repo)
+    if (!ref || !Number.isInteger(number) || number <= 0) return
+    this.view?.dispose()
+    this.view = null
+    this.setRepo(repoSlug(ref), false)
+    this.activeNumber = number
+    this.showInline(repoSlug(ref), number)
+  }
+
+  /** A pasted PR link: load its repo here and open the PR straight in a full tab, in a workspace
+   *  of that repo when Orca has one; inline when no tab can be opened. */
+  private async openLink(ref: RepoRef, number: number): Promise<void> {
+    const repo = repoSlug(ref)
+    this.search = ''
+    this.setRepo(repo, false)
+    this.activeNumber = number
+    try {
+      const out = await request('pr.openEditor', { repo, number, prefer: 'repo' })
+      if (out.opened) return
+      toast(`${out.reason ?? 'No se pudo abrir la pestaña.'} Lo abro acá.`, 'info')
+    } catch (error) {
+      toast(`No se pudo abrir la pestaña (${errorText(error)}). Lo abro acá.`, 'info')
+    }
+    this.showInline(repo, number)
   }
 
   private savePrefs(): void {
@@ -244,10 +286,9 @@ export class PanelApp {
     const go = () => {
       const value = custom.value.trim()
       if (!value) return
-      const pr = parsePrUrl(value)
+      const pr = findPrRef(value)
       if (pr) {
-        this.setRepo(repoSlug(pr.ref), false)
-        void this.openPr(pr.number)
+        void this.openLink(pr.ref, pr.number)
         return
       }
       this.setRepo(value, false)
@@ -261,7 +302,7 @@ export class PanelApp {
     })
     const searchInput = h('input', {
       class: 'input',
-      placeholder: 'Buscar por título, autor o #número',
+      placeholder: 'Buscar por título, autor, #número o link de PR',
       value: this.search,
       'aria-label': 'Buscar PRs',
       type: 'search'
@@ -272,6 +313,12 @@ export class PanelApp {
     })
     searchInput.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key !== 'Enter') return
+      // A pasted PR link (any repo) opens that PR directly.
+      const link = findPrRef(this.search)
+      if (link) {
+        void this.openLink(link.ref, link.number)
+        return
+      }
       const n = Number(this.search.trim().replace(/^#/, ''))
       const shown = filterPrs(this.prs, this.prefs.filter, this.search)
       if (shown.length === 1) void this.openPr(shown[0].number, shown[0].title, shown[0].url)

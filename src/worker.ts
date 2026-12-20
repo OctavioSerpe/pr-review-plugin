@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentChoice, AgentId, ChatAttachment, DiffFileWire, InlineCommentInput, MergeMethod, PrDetail, ReviewEvent } from './protocol.ts'
 import { parseDiff } from './shared/diff.ts'
-import { chatKey, parseRepoSlug, prKey, repoSlug, type RepoRef } from './shared/keys.ts'
+import { chatKey, findPrRef, parseRepoSlug, prKey, repoSlug, sameRepo, type RepoRef } from './shared/keys.ts'
 import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
 import { ChatManager } from './worker/chat.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
 import { writePointer } from './worker/pointer.ts'
-import { Repos } from './worker/repos.ts'
+import { BranchPrs, pickWorkspace, readClipboard, statusUpdate, usableBranch, type BranchPr, type PickReason } from './worker/quick.ts'
+import { isLocal, Repos } from './worker/repos.ts'
 
 export interface WorkerDeps {
   run: Runner
@@ -20,7 +21,23 @@ export interface WorkerDeps {
   resolve?: (name: string, override?: string | null) => Promise<string>
   /** How long chat deltas coalesce before a post (tests shorten it). */
   flushMs?: number
+  /** Platform whose clipboard tools to use (tests); defaults to the worker's. */
+  platform?: string
+  /** Keep the status bar item on the focused branch's PR (default on; tests that count `gh`
+   *  calls turn it off). */
+  statusBar?: boolean
+  /** Wait after a workspace event before the status bar looks up the branch (tests shorten it). */
+  statusDelayMs?: number
 }
+
+/** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
+export const PENDING_OPEN_KEY = 'pendingOpen'
+/** While a PR is in the status bar, how often its checks are looked at again. */
+const STATUS_POLL_MS = 120_000
+
+export type OpenTabResult =
+  | { opened: true; path: string; workspaceId: string; via: PickReason }
+  | { opened: false; reason: string; noWorkspace?: boolean; path?: string }
 
 /** Largest patch text in one `pr.diff` answer (answers may be 1 MiB). */
 export const DIFF_PAGE_CHARS = 700_000
@@ -205,6 +222,175 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     void orca.host.call('notifications.show', body ? { title, body } : { title }).catch(() => undefined)
   }
 
+  /** Writes the PR's pointer file in a local workspace and opens it in a PR Review tab. `prefer`
+   *  says which workspace comes first: one of the PR's repo, or the focused one. */
+  const openPrTab = async (
+    ref: RepoRef,
+    number: number,
+    extra: { title?: string; url?: string; prefer: 'repo' | 'focused' }
+  ): Promise<OpenTabResult> => {
+    const listed = await repos.listWorkspaces()
+    const focused = await repos.focused(listed).catch(() => null)
+    const rows = focused && !listed.some((r) => r.id === focused.id) ? [...listed, focused] : listed
+    let repoIds = new Set<string>()
+    if (!(extra.prefer === 'focused' && focused && isLocal(focused))) {
+      const local = rows.filter(isLocal)
+      const remotes = await Promise.all(local.map((r) => repos.remoteOf(r.path)))
+      repoIds = new Set(local.filter((_, i) => sameRepo(remotes[i], ref)).map((r) => r.id))
+    }
+    const pick = pickWorkspace({ rows, repoIds, focusedId: focused?.id ?? null, prefer: extra.prefer })
+    if (!pick) return { opened: false, noWorkspace: true, reason: 'No hay ningún workspace local abierto en Orca.' }
+    const gitBin = await git().catch(() => null)
+    const pointer = await writePointer({
+      run: deps.run,
+      git: gitBin,
+      workspacePath: pick.row.path,
+      ref,
+      number,
+      title: extra.title?.slice(0, 300),
+      url: extra.url && /^https:\/\//.test(extra.url) ? extra.url : undefined
+    })
+    if (focused?.id !== pick.row.id) {
+      // Show the workspace that gets the tab, so the tab is not opened out of sight.
+      await orca.host.call('workspace.open', { workspaceId: pick.row.id }).catch(() => undefined)
+    }
+    try {
+      await orca.host.call('editor.open', { workspaceId: pick.row.id, path: pointer.relPath })
+    } catch (first) {
+      try {
+        await orca.host.call('editor.open', { workspaceId: pick.row.id, path: pointer.absPath })
+      } catch {
+        return { opened: false, reason: `No se pudo abrir la pestaña: ${(first as Error).message}`, path: pointer.relPath }
+      }
+    }
+    return { opened: true, path: pointer.relPath, workspaceId: pick.row.id, via: pick.reason }
+  }
+
+  /** With no local workspace there is no tab to open: hand the PR to the panel, now if it is
+   *  open and the next time it opens otherwise. */
+  const handToPanel = async (slug: string, number: number) => {
+    orca.panels.post('pr.open', { repo: slug, number })
+    await orca.storage.set(PENDING_OPEN_KEY, { repo: slug, number, at: Date.now() }).catch(() => undefined)
+  }
+
+  // ---------------------------------------------------------------- status bar: the branch's PR
+
+  const branchPrs = new BranchPrs({ run: deps.run, gh })
+  const statusOn = deps.statusBar !== false && orca.host.has('statusBar.update')
+  let statusSeq = 0
+  let lastStatus = ''
+  let showingPr = false
+  let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+  const applyStatus = async (pr: BranchPr | null) => {
+    if (!statusOn) return
+    const update = statusUpdate(pr)
+    showingPr = update.visible
+    const key = JSON.stringify(update)
+    if (key === lastStatus) return
+    lastStatus = key
+    try {
+      await orca.host.call('statusBar.update', update)
+    } catch (error) {
+      lastStatus = ''
+      orca.log(`statusBar.update failed: ${(error as Error).message}`)
+    }
+  }
+
+  /** Looks up the focused workspace's branch and shows its open PR, or hides the item. */
+  const refreshStatus = async () => {
+    if (!statusOn) return
+    const seq = ++statusSeq
+    let pr: BranchPr | null = null
+    try {
+      const row = await repos.focused()
+      const branch = usableBranch(row?.branch)
+      const ref = row && branch && isLocal(row) ? await repos.remoteOf(row.path) : null
+      if (row && branch && ref) pr = await branchPrs.lookup(row.id, ref, branch)
+    } catch (error) {
+      orca.log(`status bar lookup failed: ${(error as Error).message}`)
+    }
+    if (seq !== statusSeq) return // a newer refresh owns the item
+    await applyStatus(pr)
+  }
+
+  const scheduleStatus = () => {
+    if (!statusOn) return
+    if (statusTimer) clearTimeout(statusTimer)
+    statusTimer = setTimeout(() => {
+      statusTimer = null
+      void refreshStatus()
+    }, deps.statusDelayMs ?? 300)
+  }
+
+  const statusPoll = statusOn
+    ? setInterval(() => {
+        if (showingPr) void refreshStatus()
+      }, STATUS_POLL_MS)
+    : null
+  ;(statusPoll as unknown as { unref?: () => void } | null)?.unref?.()
+
+  // ---------------------------------------------------------------- commands
+
+  const openFromClipboard = async (): Promise<string> => {
+    let text: string
+    try {
+      text = await readClipboard(deps.run, deps.platform ?? process.platform, process.env)
+    } catch (error) {
+      const message = (error as Error).message
+      notify('No se pudo leer el portapapeles', message)
+      return message
+    }
+    const found = findPrRef(text)
+    if (!found) {
+      notify('No hay un link de PR en el portapapeles', 'Copiá un link como https://github.com/owner/repo/pull/123 (o owner/repo#123) y probá de nuevo.')
+      return 'No hay un link de PR en el portapapeles.'
+    }
+    const slug = repoSlug(found.ref)
+    const label = `${slug}#${found.number}`
+    void repos.remember(slug).catch(() => undefined)
+    const out = await openPrTab(found.ref, found.number, { prefer: 'repo' }).catch(
+      (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
+    )
+    if (out.opened) return `${label} abierto en PR Review.`
+    if (out.noWorkspace) {
+      await handToPanel(slug, found.number)
+      notify('No hay un workspace abierto en Orca', `Abrí un proyecto para ver ${label} en una pestaña. Mientras tanto, el panel PR Review lo muestra.`)
+      return out.reason
+    }
+    notify(`No se pudo abrir ${label}`, out.reason)
+    return out.reason
+  }
+
+  const openCurrentBranch = async (): Promise<string> => {
+    const fail = (title: string, body: string) => {
+      notify(title, body)
+      return `${title}. ${body}`
+    }
+    const row = await repos.focused().catch(() => null)
+    if (!row) return fail('No hay un workspace activo', 'Elegí un workspace en Orca y probá de nuevo.')
+    if (!isLocal(row)) return fail('El workspace activo no es local', 'PR Review busca la rama en checkouts de esta máquina.')
+    const branch = usableBranch(row.branch)
+    if (!branch) return fail('El workspace no está en una rama', `${row.name} no tiene una rama activa (¿HEAD separado?).`)
+    const ref = await repos.remoteOf(row.path)
+    if (!ref) return fail('El workspace no tiene un remoto de GitHub', `No encontré un remoto de GitHub en ${row.name}.`)
+    const slug = repoSlug(ref)
+    let pr: BranchPr | null
+    try {
+      pr = await branchPrs.lookup(row.id, ref, branch, true)
+    } catch (error) {
+      return fail('No se pudo buscar el PR de la rama', (error as Error).message)
+    }
+    statusSeq++ // this answer is fresher than any lookup still running
+    await applyStatus(pr)
+    if (!pr) return fail(`La rama ${branch} no tiene PR`, `Crealo con \`gh pr create\` o desde GitHub (${slug}).`)
+    const out = await openPrTab(ref, pr.number, { title: pr.title, url: pr.url, prefer: 'focused' }).catch(
+      (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
+    )
+    if (out.opened) return `${slug}#${pr.number} abierto en PR Review.`
+    return fail(`No se pudo abrir ${slug}#${pr.number}`, out.reason)
+  }
+
   const disposables = [
     orca.panels.handle('repo.context', async () => {
       try {
@@ -338,30 +524,13 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('pr.openEditor', async (input) => {
       const ref = refOf(input)
       const number = numberOf(input)
-      const workspace = await repos.focused()
-      if (!workspace) return { opened: false, reason: 'No hay un workspace activo en Orca.' }
-      const path = await repos.pathOf(workspace.id)
-      if (!path) return { opened: false, reason: 'El workspace activo no es local.' }
-      const gitBin = await git().catch(() => null)
-      const pointer = await writePointer({
-        run: deps.run,
-        git: gitBin,
-        workspacePath: path,
-        ref,
-        number,
-        title: typeof input.title === 'string' ? input.title.slice(0, 300) : undefined,
-        url: typeof input.url === 'string' && /^https:\/\//.test(input.url) ? input.url : undefined
+      const out = await openPrTab(ref, number, {
+        title: typeof input.title === 'string' ? input.title : undefined,
+        url: typeof input.url === 'string' ? input.url : undefined,
+        prefer: input.prefer === 'repo' ? 'repo' : 'focused'
       })
-      try {
-        await orca.host.call('editor.open', { workspaceId: workspace.id, path: pointer.relPath })
-      } catch (first) {
-        try {
-          await orca.host.call('editor.open', { workspaceId: workspace.id, path: pointer.absPath })
-        } catch {
-          return { opened: false, reason: `No se pudo abrir la pestaña: ${(first as Error).message}`, path: pointer.relPath }
-        }
-      }
-      return { opened: true, path: pointer.relPath, workspaceId: workspace.id }
+      if (!out.opened) return { opened: false, reason: out.reason, ...(out.path ? { path: out.path } : {}), ...(out.noWorkspace ? { noWorkspace: true } : {}) }
+      return { opened: true, path: out.path, workspaceId: out.workspaceId }
     }),
 
     orca.panels.handle('pr.agentWorkspace', async (input) => {
@@ -491,12 +660,21 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       await chat.clear(chatKey(repoSlug(ref), numberOf(input)))
       return { ok: true as const }
-    })
+    }),
+
+    orca.commands.register('pr-review.openFromClipboard', () => openFromClipboard()),
+    orca.commands.register('pr-review.openCurrentBranch', () => openCurrentBranch()),
+    orca.events.on('workspace.changed', () => scheduleStatus())
   ]
+
+  // The item starts as the manifest declares it; show the branch's PR (or hide it) right away.
+  scheduleStatus()
 
   return {
     dispose() {
       chat.dispose()
+      if (statusTimer) clearTimeout(statusTimer)
+      if (statusPoll) clearInterval(statusPoll)
       for (const d of disposables) d.dispose()
     }
   }

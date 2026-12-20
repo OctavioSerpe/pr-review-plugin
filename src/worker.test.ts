@@ -100,7 +100,7 @@ const REPO = 'octo/demo'
 
 function worker(
   routes: [RegExp, Reply][],
-  options: { host?: MockHost; script?: Parameters<typeof fakeSpawner>[0]; missing?: string[] } = {}
+  options: { host?: MockHost; script?: Parameters<typeof fakeSpawner>[0]; missing?: string[]; statusBar?: boolean; platform?: string } = {}
 ) {
   const runner = fakeRunner(routes)
   const spawner = fakeSpawner(options.script ?? ((_c, _e, close) => close(0)))
@@ -113,7 +113,10 @@ function worker(
           if (options.missing?.includes(name)) throw new Error(`No se encontró ${name}.`)
           return `/fake/bin/${name}`
         },
-        flushMs: 5
+        flushMs: 5,
+        platform: options.platform ?? 'darwin',
+        statusBar: options.statusBar ?? false,
+        statusDelayMs: 5
       })
     }
   }
@@ -965,3 +968,232 @@ test('antigravity gets its prompt as a stream-json line and the effort folded in
   assert.deepEqual([history.agent, history.sessionId], ['agy', 'c-7'])
   await mounted.deactivate()
 })
+
+// ---------------------------------------------------------------- quick actions
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+
+const quickRoutes = (dir: string): [RegExp, Reply][] => [
+  [/^git rev-parse --git-path info\/exclude$/, '.git/info/exclude\n'],
+  [new RegExp(`^git -C ${escapeRe(dir)} remote get-url origin$`), 'git@github.com:octo/demo.git\n'],
+  [/^git -C \/Users\/me\/code\/other remote get-url origin$/, 'https://github.com/acme/other.git\n']
+]
+
+/** Orca with a workspace of acme/other and, when `demoDir` is given, one of octo/demo in that
+ *  folder; `focused` names the one in front. */
+function quickHost(options: { demoDir?: string; focused?: 'other' | 'demo' } = {}) {
+  const other = { id: 'repo-2::/Users/me/code/other', kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: '/Users/me/code/other', branch: 'main', hostId: 'local' }
+  const demo = options.demoDir
+    ? { id: `repo-1::${options.demoDir}`, kind: 'worktree', name: 'demo', project: 'demo', projectId: 'p1', path: options.demoDir, branch: 'refs/heads/feat', hostId: 'local' }
+    : null
+  const focused = options.focused === 'demo' && demo ? demo : other
+  return mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: focused.id, branch: focused.branch, displayName: focused.name, terminals: [] },
+      'workspace.list': { workspaces: demo ? [other, demo] : [other], truncated: false },
+      'workspace.open': { opened: true },
+      'editor.open': { opened: true },
+      'statusBar.update': { ok: true }
+    }
+  })
+}
+
+const noWorkspaceHost = () =>
+  mockHost({ results: { 'workspace.readContext': null, 'workspace.list': { workspaces: [], truncated: false } } })
+
+const BRANCH_PR_JSON = JSON.stringify({
+  number: 7,
+  url: 'https://github.com/octo/demo/pull/7',
+  title: 'Add feature',
+  state: 'OPEN',
+  isDraft: false,
+  statusCheckRollup: ROLLUP
+})
+const BRANCH_PR_ROUTE = /^gh pr view --repo octo\/demo --json number,url,title,state,isDraft,statusCheckRollup -- feat$/
+
+async function withDir(fn: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-quick-'))
+  try {
+    await fn(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+const readPointer = async (dir: string, name: string) =>
+  JSON.parse(await readFile(path.join(dir, '.orca-pr-review', name), 'utf8')) as Record<string, unknown>
+
+test('Open PR from clipboard opens a copied link in a workspace of that repo', () =>
+  withDir(async (dir) => {
+    const w = worker(
+      [[/^pbpaste ?$/, 'mirá esto: https://github.com/octo/demo/pull/7/files#diff-9a1 y avisame\n'], ...quickRoutes(dir)],
+      { host: quickHost({ demoDir: dir }) }
+    )
+    const mounted = await w.mount()
+    assert.equal(await mounted.command('pr-review.openFromClipboard'), 'octo/demo#7 abierto en PR Review.')
+    // pbpaste runs with no arguments and no shell.
+    assert.deepEqual(w.runner.calls[0], { file: 'pbpaste', args: [], input: undefined, cwd: undefined })
+    // The focused workspace is acme/other: the tab goes to the octo/demo workspace, shown first.
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [{ workspaceId: `repo-1::${dir}` }])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [
+      { workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' }
+    ])
+    assert.deepEqual(await readPointer(dir, 'octo__demo__pr-7.pr-review.json'), { kind: 'orca-pr-review', version: 1, repo: 'octo/demo', number: 7 })
+    await until(() => Array.isArray(mounted.host.data().storage.recentRepos))
+    assert.deepEqual(mounted.host.data().storage.recentRepos, ['octo/demo'])
+    assert.deepEqual(paramsOf(mounted.host, 'notifications.show'), [])
+    assert.deepEqual(mounted.refusals, [])
+    await mounted.deactivate()
+  }))
+
+test('Open PR from clipboard falls back to the focused workspace for a repo Orca does not have', () =>
+  withDir(async (dir) => {
+    // The focused workspace is octo/demo; the copied reference is acme/zzz#3.
+    const w = worker([[/^pbpaste ?$/, '  acme/zzz#3  '], ...quickRoutes(dir)], { host: quickHost({ demoDir: dir, focused: 'demo' }) })
+    const mounted = await w.mount()
+    assert.equal(await mounted.command('pr-review.openFromClipboard'), 'acme/zzz#3 abierto en PR Review.')
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [
+      { workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/acme__zzz__pr-3.pr-review.json' }
+    ])
+    assert.equal((await readPointer(dir, 'acme__zzz__pr-3.pr-review.json')).repo, 'acme/zzz')
+    await mounted.deactivate()
+  }))
+
+test('Open PR from clipboard explains a clipboard without a PR link, or one it cannot read', async () => {
+  const w = worker([[/^pbpaste ?$/, 'notes, see https://github.com/octo/demo/issues/3']], { host: quickHost() })
+  const mounted = await w.mount()
+  assert.equal(await mounted.command('pr-review.openFromClipboard'), 'No hay un link de PR en el portapapeles.')
+  const [note] = paramsOf(mounted.host, 'notifications.show') as { title: string; body: string }[]
+  assert.equal(note.title, 'No hay un link de PR en el portapapeles')
+  assert.match(note.body, /owner\/repo\/pull\/123/)
+  assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+  await mounted.deactivate()
+
+  const broken = worker([[/^pbpaste ?$/, new Error('pbpaste: not allowed')]], { host: quickHost() })
+  const m2 = await broken.mount()
+  await m2.command('pr-review.openFromClipboard')
+  assert.equal((paramsOf(m2.host, 'notifications.show')[0] as { title: string }).title, 'No se pudo leer el portapapeles')
+  await m2.deactivate()
+
+  // Linux tries each clipboard tool in turn.
+  const linux = worker([[/^xclip /, new Error('spawn xclip ENOENT')], [/^xsel -ob$/, 'no link here']], { host: quickHost(), platform: 'linux' })
+  const m3 = await linux.mount()
+  await m3.command('pr-review.openFromClipboard')
+  assert.deepEqual(linux.runner.calls.map((c) => c.file), ['xclip', 'xsel'])
+  await m3.deactivate()
+})
+
+test('Open PR from clipboard with no local workspace notifies and hands the PR to the panel', async () => {
+  const w = worker([[/^pbpaste ?$/, 'https://github.com/octo/demo/pull/7']], { host: noWorkspaceHost() })
+  const mounted = await w.mount()
+  await mounted.command('pr-review.openFromClipboard')
+  const [note] = paramsOf(mounted.host, 'notifications.show') as { title: string; body: string }[]
+  assert.equal(note.title, 'No hay un workspace abierto en Orca')
+  assert.match(note.body, /octo\/demo#7/)
+  assert.deepEqual(mounted.posts.filter((p) => p.event === 'pr.open').map((p) => p.payload), [{ repo: 'octo/demo', number: 7 }])
+  const pending = mounted.host.data().storage.pendingOpen as { repo: string; number: number; at: number }
+  assert.deepEqual([pending.repo, pending.number, typeof pending.at], ['octo/demo', 7, 'number'])
+  assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+  await mounted.deactivate()
+})
+
+test('pr.openEditor with prefer repo (a link pasted in the panel) uses a workspace of that repo', () =>
+  withDir(async (dir) => {
+    const w = worker(quickRoutes(dir), { host: quickHost({ demoDir: dir }) })
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, prefer: 'repo' })
+    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
+    await mounted.deactivate()
+  }))
+
+test('Open current branch PR finds the branch PR with gh and opens it in the focused workspace', () =>
+  withDir(async (dir) => {
+    const w = worker([[BRANCH_PR_ROUTE, BRANCH_PR_JSON], ...quickRoutes(dir)], {
+      host: quickHost({ demoDir: dir, focused: 'demo' }),
+      statusBar: true
+    })
+    const mounted = await w.mount()
+    assert.equal(await mounted.command('pr-review.openCurrentBranch'), 'octo/demo#7 abierto en PR Review.')
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [
+      { workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' }
+    ])
+    assert.deepEqual(await readPointer(dir, 'octo__demo__pr-7.pr-review.json'), {
+      kind: 'orca-pr-review',
+      version: 1,
+      repo: 'octo/demo',
+      number: 7,
+      title: 'Add feature',
+      url: 'https://github.com/octo/demo/pull/7'
+    })
+    // The status bar item shows the PR; a failing check makes it red.
+    await until(() => paramsOf(mounted.host, 'statusBar.update').length > 0)
+    const update = paramsOf(mounted.host, 'statusBar.update').at(-1) as { id: string; text: string; tone: string; tooltip: string; visible: boolean }
+    assert.deepEqual([update.id, update.text, update.tone, update.visible], ['current-pr', 'PR #7', 'danger', true])
+    assert.match(update.tooltip, /^octo\/demo#7: Add feature\nChecks: 1 fallando, 1 en curso, 1 en verde de 3/)
+    assert.deepEqual(mounted.refusals, [])
+    await mounted.deactivate()
+  }))
+
+test('Open current branch PR notifies when the branch has no PR, or there is no workspace', async () => {
+  await withDir(async (dir) => {
+    const w = worker([[BRANCH_PR_ROUTE, new Error('gh pr view failed: no pull requests found for branch "feat"')], ...quickRoutes(dir)], {
+      host: quickHost({ demoDir: dir, focused: 'demo' }),
+      statusBar: true
+    })
+    const mounted = await w.mount()
+    await mounted.command('pr-review.openCurrentBranch')
+    const notes = paramsOf(mounted.host, 'notifications.show') as { title: string; body: string }[]
+    assert.equal(notes.at(-1)?.title, 'La rama feat no tiene PR')
+    assert.match(notes.at(-1)?.body ?? '', /gh pr create/)
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+    assert.deepEqual(paramsOf(mounted.host, 'statusBar.update').at(-1), { id: 'current-pr', visible: false })
+    await mounted.deactivate()
+  })
+
+  const empty = worker([], { host: noWorkspaceHost() })
+  const m2 = await empty.mount()
+  await m2.command('pr-review.openCurrentBranch')
+  assert.equal((paramsOf(m2.host, 'notifications.show')[0] as { title: string }).title, 'No hay un workspace activo')
+  assert.deepEqual(empty.runner.calls, [])
+  await m2.deactivate()
+})
+
+test('the status bar follows the focused workspace and asks gh at most once per branch every 30 s', () =>
+  withDir(async (dir) => {
+    const host = quickHost({ demoDir: dir, focused: 'demo' })
+    const w = worker(
+      [
+        [BRANCH_PR_ROUTE, BRANCH_PR_JSON],
+        [/^gh pr view --repo acme\/other .* -- main$/, new Error('no pull requests found for branch "main"')],
+        ...quickRoutes(dir)
+      ],
+      { host, statusBar: true }
+    )
+    const mounted = await w.mount()
+    const updates = () => paramsOf(mounted.host, 'statusBar.update') as { text?: string; visible: boolean }[]
+    const ghCalls = () => w.runner.calls.filter((c) => c.file === '/fake/bin/gh').length
+    // At start the worker looks up the focused branch and shows its PR.
+    await until(() => updates().length === 1)
+    assert.deepEqual([updates()[0].text, updates()[0].visible], ['PR #7', true])
+    assert.equal(ghCalls(), 1)
+
+    // Terminals opening in the same workspace fire workspace.changed again: the cached answer is
+    // reused and the unchanged item is not sent again.
+    const demoContext = { workspaceId: `repo-1::${dir}`, branch: 'refs/heads/feat', displayName: 'demo', terminals: [{ id: 't1' }] }
+    await mounted.emit('workspace.changed', { context: demoContext })
+    await mounted.emit('workspace.changed', { context: { ...demoContext, terminals: [] } })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(ghCalls(), 1)
+    assert.equal(updates().length, 1)
+
+    // Focus moves to acme/other on main, which has no PR: the item hides.
+    const otherContext = { workspaceId: 'repo-2::/Users/me/code/other', branch: 'main', displayName: 'other', terminals: [] }
+    host.respond('workspace.readContext', otherContext)
+    await mounted.emit('workspace.changed', { context: otherContext })
+    await until(() => updates().length === 2)
+    assert.deepEqual(updates()[1], { id: 'current-pr', visible: false })
+    assert.equal(ghCalls(), 2)
+    assert.equal(w.runner.calls.filter((c) => c.file === '/fake/bin/gh').at(-1)?.args.at(-1), 'main')
+    await mounted.deactivate()
+  }))

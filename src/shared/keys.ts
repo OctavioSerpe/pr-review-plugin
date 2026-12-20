@@ -72,6 +72,37 @@ export function parsePrUrl(input: string): { ref: RepoRef; number: number } | nu
   return ref ? { ref, number: Number(m[4]) } : null
 }
 
+// A PR link anywhere in a piece of text: `https://github.com/o/r/pull/12` with anything after the
+// number (`/files`, `#discussion_r…`, `?w=1`), the same without `https://`, or `o/r#12`.
+const PR_LINK_RE = /(?:https?:\/\/)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?)\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d{1,10})(?!\d)/gi
+// `o/r#12` only when it stands on its own, never the tail of a URL or a path.
+const PR_SHORT_RE = /(?<![\w./@:#-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})#(\d{1,10})(?![\w-])/g
+/** How much of a pasted text is searched for a PR link. */
+const FIND_MAX_CHARS = 20_000
+
+function prNumber(digits: string): number | null {
+  const n = Number(digits)
+  return Number.isInteger(n) && n > 0 && n <= 2_147_483_647 ? n : null
+}
+
+/** The first GitHub PR link in `text` (full links win over `owner/repo#n`), or null. Accepts text
+ *  around it, as when a link is copied out of a chat message. */
+export function findPrRef(text: string): { ref: RepoRef; number: number } | null {
+  if (typeof text !== 'string') return null
+  const value = text.slice(0, FIND_MAX_CHARS)
+  for (const m of value.matchAll(PR_LINK_RE)) {
+    const ref = parseRepoSlug(`${m[1]}/${m[2]}/${m[3]}`)
+    const number = prNumber(m[4])
+    if (ref && number) return { ref, number }
+  }
+  for (const m of value.matchAll(PR_SHORT_RE)) {
+    const ref = parseRepoSlug(`${m[1]}/${m[2]}`)
+    const number = prNumber(m[3])
+    if (ref && number) return { ref, number }
+  }
+  return null
+}
+
 /** `owner/repo` on github.com, `host/owner/repo` elsewhere: what `gh --repo` takes. */
 export function repoSlug(ref: RepoRef): string {
   return ref.host === DEFAULT_HOST ? `${ref.owner}/${ref.repo}` : `${ref.host}/${ref.owner}/${ref.repo}`
