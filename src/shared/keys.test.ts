@@ -44,6 +44,22 @@ test('reads PR urls and short refs', () => {
   assert.equal(parsePrUrl('octo/demo'), null)
 })
 
+
+test('reads GitLab merge-request URLs and nested namespaces', () => {
+  assert.deepEqual(parseRepoSlug('https://gitlab.com/platform/backend/service.git'), {
+    host: 'gitlab.com',
+    owner: 'platform/backend',
+    repo: 'service'
+  })
+  assert.deepEqual(parsePrUrl('https://gitlab.com/platform/backend/service/-/merge_requests/42'), {
+    ref: { host: 'gitlab.com', owner: 'platform/backend', repo: 'service' },
+    number: 42
+  })
+  assert.deepEqual(findPrRef('Please review https://gitlab.com/platform/backend/service/-/merge_requests/42.diff'), {
+    ref: { host: 'gitlab.com', owner: 'platform/backend', repo: 'service' },
+    number: 42
+  })
+})
 test('pointer files and storage keys', () => {
   const ref = { host: 'github.com', owner: 'octo', repo: 'demo' }
   assert.equal(pointerFileName(ref, 12), 'octo__demo__pr-12.pr-review.json')

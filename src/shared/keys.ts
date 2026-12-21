@@ -1,8 +1,9 @@
 // Repo slugs, PR urls and storage keys, shared by the worker and the frames. Pure.
 
 export interface RepoRef {
-  /** `github.com` unless the remote names a GitHub Enterprise host. */
+  /** The host that owns the repository, including GitLab self-managed hosts. */
   host: string
+  /** The owner or GitLab namespace. Nested GitLab groups use `/` here. */
   owner: string
   repo: string
 }
@@ -15,7 +16,7 @@ export const DEFAULT_HOST = 'github.com'
 
 function valid(owner: string, repo: string, host: string): boolean {
   return (
-    OWNER_RE.test(owner) &&
+    owner.split('/').every((part) => OWNER_RE.test(part)) &&
     REPO_RE.test(repo) &&
     repo !== '.' &&
     repo !== '..' &&
@@ -49,16 +50,17 @@ export function parseRepoSlug(input: string): RepoRef | null {
       value = parts.slice(1).join('/')
     }
   }
+  value = value.replace(/\/(?:-\/)?(?:pull|merge_requests)\/\d+(?:\/.*)?$/i, '')
   const parts = value.replace(/^\/+/, '').split('/').filter(Boolean)
   if (parts.length < 2) return null
-  const owner = parts[0]
-  const repo = parts[1].replace(/\.git$/i, '')
+  const repo = parts[parts.length - 1].replace(/\.git$/i, '')
+  const owner = parts.slice(0, -1).join('/')
   host = host.toLowerCase().replace(/^www\./, '')
   if (!valid(owner, repo, host)) return null
   return { host, owner, repo }
 }
 
-/** `https://github.com/o/r/pull/12` (or `o/r#12`) to a repo and number. */
+/** A GitHub pull request or GitLab merge request URL, or `owner/repo#12`. */
 export function parsePrUrl(input: string): { ref: RepoRef; number: number } | null {
   const value = input.trim()
   const short = /^([^#\s]+)#(\d+)$/.exec(value)
@@ -66,15 +68,15 @@ export function parsePrUrl(input: string): { ref: RepoRef; number: number } | nu
     const ref = parseRepoSlug(short[1])
     return ref ? { ref, number: Number(short[2]) } : null
   }
-  const m = /^(?:https?:\/\/)?([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(value)
+  const m = /^(?:https?:\/\/)?([^/\s]+)\/(.+?)\/(?:-\/)?(?:pull|merge_requests)\/(\d+)/i.exec(value)
   if (!m) return null
-  const ref = parseRepoSlug(`${m[1]}/${m[2]}/${m[3]}`)
-  return ref ? { ref, number: Number(m[4]) } : null
+  const ref = parseRepoSlug(`${m[1]}/${m[2]}`)
+  return ref ? { ref, number: Number(m[3]) } : null
 }
 
 // A PR link anywhere in a piece of text: `https://github.com/o/r/pull/12` with anything after the
 // number (`/files`, `#discussion_r…`, `?w=1`), the same without `https://`, or `o/r#12`.
-const PR_LINK_RE = /(?:https?:\/\/)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?)\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d{1,10})(?!\d)/gi
+const PR_LINK_RE = /(?:https?:\/\/)?([A-Za-z0-9.-]+(?::\d+)?)\/((?:[A-Za-z0-9._~-]+\/)+?)(?:-\/)?(?:pull|merge_requests)\/(\d{1,10})(?!\d)/gi
 // `o/r#12` only when it stands on its own, never the tail of a URL or a path.
 const PR_SHORT_RE = /(?<![\w./@:#-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})#(\d{1,10})(?![\w-])/g
 /** How much of a pasted text is searched for a PR link. */
@@ -85,14 +87,13 @@ function prNumber(digits: string): number | null {
   return Number.isInteger(n) && n > 0 && n <= 2_147_483_647 ? n : null
 }
 
-/** The first GitHub PR link in `text` (full links win over `owner/repo#n`), or null. Accepts text
- *  around it, as when a link is copied out of a chat message. */
+/** The first GitHub or GitLab change-request link in `text` (full links win over `owner/repo#n`), or null. Accepts text around it. */
 export function findPrRef(text: string): { ref: RepoRef; number: number } | null {
   if (typeof text !== 'string') return null
   const value = text.slice(0, FIND_MAX_CHARS)
   for (const m of value.matchAll(PR_LINK_RE)) {
-    const ref = parseRepoSlug(`${m[1]}/${m[2]}/${m[3]}`)
-    const number = prNumber(m[4])
+    const ref = parseRepoSlug(`${m[1]}/${m[2].replace(/\/$/, '')}`)
+    const number = prNumber(m[3])
     if (ref && number) return { ref, number }
   }
   for (const m of value.matchAll(PR_SHORT_RE)) {
@@ -117,15 +118,15 @@ function refKey(ref: RepoRef, number: number): string {
   return `${ref.host}/${ref.owner}/${ref.repo}#${number}`.toLowerCase()
 }
 
-/** Every GitHub PR link and `owner/repo#123` in `text` (a multiline Slack message, a list of
+/** Every GitHub PR or GitLab merge-request link and `owner/repo#123` in `text` (a multiline Slack message, a list of
  *  links...), in the order they appear, without exact repeats. At most `MAX_BATCH_PRS`. */
 export function extractPrRefs(text: string): PrRefMatch[] {
   if (typeof text !== 'string' || !text) return []
   const value = text.slice(0, EXTRACT_MAX_CHARS)
   const hits: { at: number; ref: RepoRef; number: number }[] = []
   for (const m of value.matchAll(PR_LINK_RE)) {
-    const ref = parseRepoSlug(`${m[1]}/${m[2]}/${m[3]}`)
-    const number = prNumber(m[4])
+    const ref = parseRepoSlug(`${m[1]}/${m[2].replace(/\/$/, '')}`)
+    const number = prNumber(m[3])
     if (ref && number) hits.push({ at: m.index ?? 0, ref, number })
   }
   for (const m of value.matchAll(PR_SHORT_RE)) {

@@ -461,12 +461,19 @@ export const REVIEWER_LABELS: Record<string, { label: string; tone: Tone; icon: 
   DISMISSED: { label: 'Dismissed', tone: 'muted', icon: 'circle' }
 }
 
-/** The PR's web URL from its slug (`owner/repo` or `host/owner/repo`). */
+/** Whether a loaded change request uses GitLab's merge-request URL shape. */
+export function isGitLabPr(pr: { url: string }): boolean {
+  return /\/\-\/merge_requests\/\d+(?:\/|$)/.test(pr.url)
+}
+
+/** The change request's web URL from its slug (`owner/repo` or `host/owner/repo`). */
 export function prWebUrl(repo: string, number: number): string {
-  const parts = repo.split('/')
-  const host = parts.length === 3 ? parts[0] : 'github.com'
-  const slug = parts.slice(-2).join('/')
-  return `https://${host}/${slug}/pull/${number}`
+  const parts = repo.split('/').filter(Boolean)
+  const hasHost = parts.length >= 3
+  const host = hasHost ? parts[0] : 'github.com'
+  const slug = hasHost ? parts.slice(1).join('/') : parts.join('/')
+  const gitLab = host === 'gitlab.com' || /(^|\.)gitlab\./i.test(host)
+  return `https://${host}/${slug}${gitLab ? '/-/merge_requests/' : '/pull/'}${number}`
 }
 
 /**

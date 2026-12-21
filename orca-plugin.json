@@ -3,7 +3,7 @@
   "id": "pr-review",
   "name": "PR Review",
   "version": "0.4.2",
-  "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, a Multi-PR Batch Hub with one agent chat for several pasted PR links, and quick actions to open copied PR links or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
+  "description": "Linear-style GitHub pull request and GitLab merge request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with discussions, approvals, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every change request, a Multi-PR Batch Hub with one agent chat for several pasted links, and quick actions to open copied links or the current branch's change request. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
     "url": "https://github.com/OctavioSerpe"
@@ -130,6 +130,32 @@
         "default": "",
         "placeholder": "/opt/homebrew/bin/gh",
         "maxLength": 500
+      },
+      {
+        "key": "glabPath",
+        "title": "Path to glab",
+        "description": "Leave empty to find the GitLab CLI on the current host's PATH, or set the path to glab for a custom installation. The plugin uses the CLI on the host where its Orca worker runs, including Linux or WSL.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/usr/local/bin/glab",
+        "maxLength": 500
+      },
+      {
+        "key": "provider",
+        "title": "Code hosting provider",
+        "description": "Auto-detect GitLab.com and GitLab hosts. Choose GitLab for a self-managed GitLab host that does not contain gitlab in its hostname.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "github",
+          "gitlab"
+        ],
+        "enumLabels": [
+          "Auto detect",
+          "GitHub",
+          "GitLab"
+        ]
       },
       {
         "key": "claudePath",

@@ -95,6 +95,17 @@ test('a pasted link opens in a workspace of its repo, else the focused one, else
   assert.deepEqual([pick?.row.id, pick?.reason], ['demo-a', 'repo'])
 })
 
+test('local drive and WSL workspaces can host tabs, unrelated shares and remote hosts cannot', () => {
+  const pick = (r: WorkspaceRow) => pickWorkspace({ rows: [r], repoIds: new Set(), focusedId: r.id, prefer: 'focused' })
+  for (const path of ['C:/repo', 'D:\\repo', '//wsl$/Ubuntu/home/me/repo', String.raw`\\wsl.localhost\Ubuntu-24.04\home\me\repo`]) {
+    assert.equal(pick(row('here', path))?.row.path, path)
+    assert.equal(pick(row('there', path, { hostId: 'runtime:remote' })), null)
+  }
+  for (const path of ['C:relative', '//server/share/repo', String.raw`\\server\share\repo`, '//wsl$/--help/repo']) {
+    assert.equal(pick(row('other', path)), null)
+  }
+})
+
 test('only branch names that cannot read as a flag reach gh', () => {
   assert.equal(usableBranch('refs/heads/feat/token-bucket'), 'feat/token-bucket')
   assert.equal(usableBranch('fix_1.2'), 'fix_1.2')

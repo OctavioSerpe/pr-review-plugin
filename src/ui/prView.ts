@@ -34,6 +34,7 @@ import {
   defaultMergeMessage,
   flattenTree,
   groupFiles,
+  isGitLabPr,
   mergeBlockReason,
   prWebUrl,
   rangeLabel,
@@ -996,7 +997,7 @@ export class PrView {
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       copyBtn,
-      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : 'GitHub'),
+      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : t('common.openOnGitHub')),
       o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
       h('button', { class: 'icon-btn sm', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.refresh() }, icon('refresh', 14)),
       this.themeBtn
@@ -1175,7 +1176,7 @@ export class PrView {
   }
 
   private reviewPop(pr: PrDetail): HTMLElement {
-    const own = Boolean(pr.viewer && pr.viewer.toLowerCase() === pr.author.toLowerCase())
+    const own = Boolean(pr.viewer && pr.viewer.toLowerCase() === pr.author.toLowerCase()) && !isGitLabPr(pr)
     const ta = h('textarea', { class: 'textarea', rows: 4, placeholder: t('review.bodyPlaceholder'), value: this.reviewBody }) as HTMLTextAreaElement
     autosize(ta, 260)
     ta.addEventListener('input', () => (this.reviewBody = ta.value))

@@ -52,6 +52,13 @@ export class CommandError extends Error {
   }
 }
 
+/** Orca lists local WSL checkouts as UNC paths. Git must read Linux worktree metadata inside that distro. */
+export function wslPath(dir: string): { root: string; gitArgs: string[] } | null {
+  const match = /^(\/\/(?:wsl\.localhost|wsl\$)\/([a-z0-9][a-z0-9._-]*))(\/.*)$/i.exec(dir.replace(/\\/g, '/'))
+  if (!match) return null
+  return { root: match[1], gitArgs: ['--distribution', match[2], '--cd', match[3], '--exec', 'git'] }
+}
+
 /** Where `gh` and `claude` usually live when Orca starts from the Dock with a bare PATH. */
 export function extraPathDirs(): string[] {
   const home = homedir()
@@ -151,13 +158,25 @@ async function isExecutable(file: string): Promise<boolean> {
   }
 }
 
+/** Candidate names for a command on the current host. Windows resolves PATHEXT entries. */
+export function binaryCandidates(name: string, platform = process.platform, pathext = process.env.PATHEXT): string[] {
+  if (platform !== 'win32' || path.extname(name)) return [name]
+  const extensions = (pathext ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((extension) => extension.trim())
+    .filter(Boolean)
+  return [name, ...extensions.map((extension) => `${name}${extension}`)]
+}
+
 const resolved = new Map<string, string>()
 
 /** Finds `name` on PATH or in the usual install folders; `override` (a setting) wins. */
 export async function resolveBinary(name: string, override?: string | null): Promise<string> {
   const custom = (override ?? '').trim()
   if (custom) {
-    if (await isExecutable(custom)) return custom
+    for (const candidate of binaryCandidates(custom)) {
+      if (await isExecutable(candidate)) return candidate
+    }
     throw new CommandError(`${name} not found at ${custom} (check the plugin settings)`, {
       code: 'unavailable'
     })
@@ -166,10 +185,12 @@ export async function resolveBinary(name: string, override?: string | null): Pro
   if (cached) return cached
   const dirs = childEnv().PATH?.split(path.delimiter) ?? []
   for (const dir of dirs) {
-    const candidate = path.join(dir, name)
-    if (await isExecutable(candidate)) {
-      resolved.set(name, candidate)
-      return candidate
+    for (const filename of binaryCandidates(name)) {
+      const candidate = path.join(dir, filename)
+      if (await isExecutable(candidate)) {
+        resolved.set(name, candidate)
+        return candidate
+      }
     }
   }
   throw new CommandError(

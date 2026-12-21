@@ -453,7 +453,7 @@ export class GitHub {
   }
 
   /** The commit a PR's diff starts from: the merge base of its base branch and head. */
-  async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal): Promise<string | null> {
+  async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal, _number?: number): Promise<string | null> {
     const out = await this.gh(
       [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/compare/${/^[\w./-]+$/.test(base) ? base : encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'],
       { signal, timeoutMs: 60_000 }

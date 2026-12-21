@@ -103,6 +103,16 @@ export function usableBranch(branch: string | null | undefined): string | null {
 
 const BRANCH_PR_FIELDS = 'number,url,title,state,isDraft,statusCheckRollup'
 
+function gitLabChecks(raw: Record<string, unknown>): ChecksSummary {
+  const pipeline = (raw.head_pipeline ?? raw.pipeline) as Record<string, unknown> | undefined
+  if (!pipeline) return { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 }
+  const status = String(pipeline.status ?? '').toLowerCase()
+  if (status === 'success') return { state: 'success', total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 }
+  if (status === 'failed' || status === 'canceled' || status === 'cancelled') return { state: 'failure', total: 1, passed: 0, failed: 1, pending: 0, skipped: 0 }
+  if (status === 'skipped' || status === 'manual') return { state: 'success', total: 1, passed: 0, failed: 0, pending: 0, skipped: 1 }
+  return { state: 'pending', total: 1, passed: 0, failed: 0, pending: 1, skipped: 0 }
+}
+
 /** No PR for the branch: gh says so on stderr and exits 1. */
 export function isNoPrError(error: unknown): boolean {
   const text = `${(error as { stderr?: string }).stderr ?? ''} ${(error as Error).message ?? ''}`
@@ -113,9 +123,9 @@ export function isNoPrError(error: unknown): boolean {
 export class BranchPrs {
   private cache = new Map<string, { at: number; pr: BranchPr | null }>()
   private pending = new Map<string, Promise<BranchPr | null>>()
-  private readonly deps: { run: Runner; gh: () => Promise<string>; now?: () => number }
+  private readonly deps: { run: Runner; gh: () => Promise<string>; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }
 
-  constructor(deps: { run: Runner; gh: () => Promise<string>; now?: () => number }) {
+  constructor(deps: { run: Runner; gh: () => Promise<string>; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }) {
     this.deps = deps
   }
 
@@ -166,6 +176,7 @@ export class BranchPrs {
   }
 
   private async fetch(ref: RepoRef, branch: string): Promise<BranchPr | null> {
+    if (await this.deps.isGitLab?.(ref.host)) return this.fetchGitLab(ref, branch)
     const gh = await this.deps.gh()
     const slug = repoSlug(ref)
     const { stdout } = await this.deps.run(gh, ['pr', 'view', '--repo', slug, '--json', BRANCH_PR_FIELDS, '--', branch], {
@@ -189,6 +200,35 @@ export class BranchPrs {
       state,
       isDraft: raw.isDraft === true,
       checks: summarizeChecks(raw.statusCheckRollup)
+    }
+  }
+
+  private async fetchGitLab(ref: RepoRef, branch: string): Promise<BranchPr | null> {
+    const glab = await this.deps.glab?.()
+    if (!glab) return null
+    const slug = repoSlug(ref)
+    const project = encodeURIComponent(`${ref.owner}/${ref.repo}`)
+    const endpoint = `projects/${project}/merge_requests?state=opened&scope=all&source_branch=${encodeURIComponent(branch)}&per_page=1`
+    const { stdout } = await this.deps.run(glab, ['api', '--hostname', ref.host, endpoint], { timeoutMs: 20_000 })
+    let list: Record<string, unknown>[]
+    try {
+      list = JSON.parse(stdout) as Record<string, unknown>[]
+    } catch {
+      throw new CommandError(`glab returned something that is not JSON: ${stdout.slice(0, 200)}`)
+    }
+    const raw = list[0]
+    if (!raw) return null
+    const number = Number(raw.iid)
+    if (!Number.isInteger(number) || number <= 0) return null
+    return {
+      repo: slug,
+      branch,
+      number,
+      url: typeof raw.web_url === 'string' ? raw.web_url : '',
+      title: typeof raw.title === 'string' ? raw.title : '',
+      state: 'OPEN',
+      isDraft: raw.draft === true || raw.work_in_progress === true,
+      checks: gitLabChecks(raw)
     }
   }
 }
