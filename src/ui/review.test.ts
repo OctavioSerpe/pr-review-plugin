@@ -19,6 +19,7 @@ import {
   lineTarget,
   matchFiles,
   mentionAt,
+  isGitLabPr,
   mergeBlockReason,
   prWebUrl,
   rangeBetween,
@@ -218,6 +219,9 @@ test('header helpers: title prefix, branch state, merge rules and defaults', () 
   assert.deepEqual(defaultMergeMessage(pr, 'rebase'), { subject: '', body: '' })
   assert.equal(prWebUrl('octo/demo', 7), 'https://github.com/octo/demo/pull/7')
   assert.equal(prWebUrl('ghe.corp/octo/demo', 7), 'https://ghe.corp/octo/demo/pull/7')
+  assert.equal(isGitLabPr({ url: 'https://gitlab.com/group/project/-/merge_requests/7' }), true)
+  assert.equal(isGitLabPr({ url: 'https://git.example.com/group/project/-/merge_requests/7' }), true)
+  assert.equal(isGitLabPr({ url: 'https://github.com/group/project/pull/7' }), false)
 })
 
 test('comment previews label suggestions and drop markdown markers', () => {

@@ -3,7 +3,7 @@
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { batchFileName, POINTER_DIR, pointerFileName, repoSlug, type BatchPointerFile, type BatchPr, type PointerFile, type RepoRef } from '../shared/keys.ts'
-import type { Runner } from './exec.ts'
+import { wslPath, type Runner } from './exec.ts'
 
 export const EXCLUDE_LINE = `${POINTER_DIR}/`
 
@@ -17,11 +17,16 @@ async function readText(file: string): Promise<string | null> {
 
 /** Adds `.orca-pr-review/` to the repo's `info/exclude` (the common dir for worktrees). Answers
  *  false when the folder is not a Git checkout. */
-export async function ensureExcluded(run: Runner, git: string, cwd: string): Promise<boolean> {
+export async function ensureExcluded(run: Runner, git: string | null, cwd: string): Promise<boolean> {
+  const wsl = wslPath(cwd)
+  const bin = wsl ? 'wsl.exe' : git
+  if (!bin) return false
   let target: string
   try {
-    const { stdout } = await run(git, ['rev-parse', '--git-path', 'info/exclude'], { cwd, timeoutMs: 10_000 })
+    const args = ['rev-parse', '--git-path', 'info/exclude']
+    const { stdout } = await run(bin, wsl ? [...wsl.gitArgs, ...args] : args, { cwd: wsl ? undefined : cwd, timeoutMs: 10_000 })
     target = stdout.trim()
+    if (wsl && target.startsWith('/')) target = wsl.root + target
   } catch {
     return false
   }
@@ -70,7 +75,7 @@ export async function writePointer(options: {
   // An unchanged file is left alone so an open editor tab is not told it changed.
   const same = existing !== null && existing.replace(/"title":.*\n/, '') === content.replace(/"title":.*\n/, '')
   if (!same) await writeFile(absPath, content, 'utf8')
-  if (options.git) await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
+  await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
   return { absPath, relPath: `${POINTER_DIR}/${name}` }
 }
 
@@ -94,6 +99,6 @@ export async function writeBatchPointer(options: {
   const content = batchPointerContent(options.id, options.prs, options.title)
   await mkdir(dir, { recursive: true })
   if ((await readText(absPath)) !== content) await writeFile(absPath, content, 'utf8')
-  if (options.git) await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
+  await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
   return { absPath, relPath: `${POINTER_DIR}/${name}` }
 }

@@ -607,6 +607,27 @@ function gitRoutes(wsPath = WS_PATH): [RegExp, Reply][] {
   ]
 }
 
+test('a local WSL checkout uses its own Git and the desktop glab account for a configured host', async () => {
+  const dir = String.raw`\\wsl.localhost\Ubuntu-24.04\home\dev\my project`
+  const w = worker([
+    [/^wsl\.exe --distribution Ubuntu-24\.04 --cd \/home\/dev\/my project --exec git remote get-url origin$/, 'git@git.example.com:team/demo.git\n'],
+    [/^glab config get host --global$/, 'git.example.com\n'],
+    [/^glab api --hostname git\.example\.com user$/, '{"username":"alex"}'],
+    [/^glab api --hostname git\.example\.com projects\/team%2Fdemo\/merge_requests\?/, '[{"iid":3,"title":"Review me","state":"opened"}]']
+  ], { host: workspaceHost({}, dir, 'wsl-demo'), platform: 'win32' })
+  const mounted = await w.mount()
+  try {
+    const ctx = await mounted.request('repo.context')
+    assert.equal(ctx.workspace?.path, dir)
+    assert.equal(ctx.current?.slug, 'git.example.com/team/demo')
+    assert.equal(ctx.viewer, 'alex')
+    const list = await mounted.request('pr.list', { repo: 'git.example.com/team/demo', state: 'open' })
+    assert.equal(list.prs[0].number, 3)
+  } finally {
+    await mounted.deactivate()
+  }
+})
+
 test('repo.context follows the focused workspace and lists Orca projects', async () => {
   const w = worker(gitRoutes(), { host: workspaceHost() })
   const mounted = await w.mount()

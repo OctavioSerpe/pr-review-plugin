@@ -1,6 +1,6 @@
 # PR Review for Orca
 
-Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every PR.
+Review GitHub pull requests and GitLab merge requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every change request.
 
 ![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas](assets/cover.png)
 
@@ -19,6 +19,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
 - **Squash, merge or rebase** with an editable commit message.
 - **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context, and pasted or dropped images and files.
+- **GitHub and GitLab support:** GitHub uses `gh`, GitLab uses the authenticated `glab` CLI. GitLab.com and matching hostnames are detected automatically. Self-managed GitLab hosts can be selected in settings.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
 - **Dark, Light and Auto** themes, and an **English & Spanish** UI.
 
@@ -134,14 +135,16 @@ PR Review's settings are in Orca's plugin settings.
 | --- | --- | --- |
 | **Where to open PR tabs** (`openLocation`) | **Current workspace (stay where I am)** (default), Matching repository workspace | Where a copied or pasted PR link opens its tab. *Current* keeps you in the active workspace; the PR repo's workspace, or the first local one, is used only when no workspace is active. *Matching repository* jumps to a workspace of the PR's repository when Orca has one. Either way, the agent chat and Go to Definition use a local checkout of the PR's repository. |
 | **When opening multiple PRs** (`multiPrBehavior`) | **Open Batch Hub (recommended)** (default), Open all as separate tabs | What several links at once do: open a Batch Hub, or a tab per PR (at most 10). |
-| **Path to gh** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
+| **Path to gh** / **Path to glab** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
+| **Code hosting provider** (`provider`) | **Auto detect** (default), GitHub, GitLab | Select GitLab for a self-managed GitLab host that cannot be identified from its hostname. |
 | **Chat model** | a model alias | The Claude model when the picker is on Default. |
 | **Agent for "Launch agent in workspace"** | Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot | The agent Orca starts when you want code changed. |
 
 ## Requirements
 
 - [Orca](https://www.onorca.dev) 1.4.300 or later.
-- The [GitHub CLI](https://cli.github.com), signed in: `gh auth status`.
+- For GitHub repositories, the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
+- For GitLab repositories, the [GitLab CLI](https://gitlab.com/gitlab-org/cli) signed in with `glab auth login`. GitLab links use `/-/merge_requests/123`, and nested namespaces such as `group/subgroup/project` are supported.
 - For the chat, at least one agent CLI installed and signed in: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), Antigravity (`agy`) or Devin (`devin`).
 
 ## Install
@@ -151,6 +154,20 @@ orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
 Orca shows what the plugin can access and asks you to approve it. Then open the **PR Review** panel in the right sidebar and pick a PR.
+
+### GitLab
+
+Install and authenticate `glab` before opening a GitLab merge request:
+
+```sh
+glab auth login
+```
+
+Auto detect recognizes the default host from `glab config get host --global` as well as GitLab.com and `gitlab.*` hosts. Restart the plugin after changing that default. For another self-managed host, select **GitLab** in **Code hosting provider**. Set **Path to glab** only when the executable is not on `PATH`.
+
+With Orca Desktop on Windows, local `\\wsl.localhost\<distro>\…` and `\\wsl$\<distro>\…` workspaces use Git in that distribution. GitLab requests use the Windows worker's `glab.exe` login, so an existing WSL `glab` login can stay separate. A paired remote runtime is a separate host.
+
+GitLab supports the main review flow in this plugin, including discussions, inline comments, replies, resolving threads, approvals, request changes, diffs, file lookup and merge actions. Request changes uses GitLab's GraphQL `mergeRequestRequestChanges` mutation and requires the current user to be an eligible reviewer. Whether it blocks merging depends on the project's GitLab approval and merge-check settings.
 
 ## Keyboard Shortcuts
 

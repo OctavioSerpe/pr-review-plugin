@@ -31,6 +31,8 @@ import { ChatManager } from './worker/chat.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
+import { GitLab } from './worker/gitlab.ts'
+import { CodeHost } from './worker/provider.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writeBatchPointer, writePointer } from './worker/pointer.ts'
 import {
@@ -316,11 +318,28 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   /** Where a PR that comes from outside (a pasted or copied link) opens. */
   const linkPrefer = async (): Promise<'repo' | 'focused'> => ((await openLocation()) === 'repo' ? 'repo' : 'focused')
   const gh = async () => resolve('gh', await setting('ghPath'))
+  const glab = async () => resolve('glab', await setting('glabPath'))
   const git = async () => resolve('git', null)
   const resolveAgent = async (agent: AgentId) =>
     resolve(AGENTS[agent].bin, agent === 'claude' ? await setting('claudePath') : null)
 
-  const github = new GitHub({ run: deps.run, gh })
+  // Ask glab only for the configured host, never its token or a remote URL supplied by a repository.
+  let configuredHost: Promise<string> | undefined
+  const gitLabHost = () => configuredHost ??= glab()
+    .then((bin) => deps.run(bin, ['config', 'get', 'host', '--global'], { timeoutMs: 5_000 }))
+    .then(({ stdout }) => stdout.trim().toLowerCase())
+    .catch(() => '')
+  const isGitLab = async (host: string) => {
+    const mode = await setting('provider')
+    if (mode === 'github' || mode === 'gitlab') return mode === 'gitlab'
+    if (host === 'github.com') return false
+    return /(^|\.)gitlab\./i.test(host) || host === await gitLabHost()
+  }
+  const github = new CodeHost({
+    github: new GitHub({ run: deps.run, gh }),
+    gitlab: new GitLab({ run: deps.run, glab }),
+    isGitLab
+  })
   const repos = new Repos({ orca, run: deps.run, git })
   const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent })
   const chat = new ChatManager({
@@ -391,7 +410,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     const key = commit ? `${repoSlug(ref)}@${commit}^` : `${repoSlug(ref)}@${pr.baseRefName}...${pr.headRefOid}`
     let hit = diffBases.get(key)
     if (!hit) {
-      hit = (commit ? github.parentOf(ref, commit, signal) : github.mergeBase(ref, pr.baseRefName, pr.headRefOid, signal)).catch(() => null)
+      hit = (commit ? github.parentOf(ref, commit, signal) : github.mergeBase(ref, pr.baseRefName, pr.headRefOid, signal, pr.number)).catch(() => null)
       diffBases.set(key, hit)
       void hit.then((sha) => {
         if (!sha) diffBases.delete(key)
@@ -637,7 +656,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- status bar: the branch's PR
 
-  const branchPrs = new BranchPrs({ run: deps.run, gh })
+  const branchPrs = new BranchPrs({ run: deps.run, gh, glab, isGitLab })
   const statusOn = deps.statusBar !== false && orca.host.has('statusBar.update')
   let statusSeq = 0
   let lastStatus = ''
@@ -806,19 +825,23 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return { pr, prs: clip.all.map((f) => ({ repo: repoSlug(f.ref), number: f.number })) }
     }),
     orca.panels.handle('repo.context', async () => {
+      const ctx = await repos.context()
+      const ref = ctx.current && parseRepoSlug(ctx.current.slug)
       try {
-        await gh()
+        if (ref) await (await isGitLab(ref.host) ? glab() : gh())
+        else await gh().catch(() => glab())
       } catch (error) {
-        const ctx = await repos.context(async () => null)
         return { ...ctx, ghError: (error as Error).message }
       }
-      return repos.context(() => github.viewer({ host: 'github.com', owner: '', repo: '' }))
+      const host = ref?.host ?? ((await setting('provider')) === 'gitlab' ? (await gitLabHost()) || 'gitlab.com' : 'github.com')
+      ctx.viewer = await github.viewer(ref ?? { host, owner: '', repo: '' }).catch(() => null)
+      return ctx
     }),
 
     orca.panels.handle('repo.remember', async (input) => {
       const ref = refOf(input)
       await repos.remember(repoSlug(ref))
-      const ctx = await repos.context(async () => null)
+      const ctx = await repos.context()
       return { options: ctx.options }
     }),
 

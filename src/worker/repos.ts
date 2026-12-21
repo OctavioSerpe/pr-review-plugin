@@ -2,7 +2,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentWorkspace, RepoContext, RepoOption, WorkspaceInfo } from '../protocol.ts'
 import { parseRepoSlug, repoSlug, sameRepo, type RepoRef } from '../shared/keys.ts'
-import type { Runner } from './exec.ts'
+import { wslPath, type Runner } from './exec.ts'
 
 export interface WorkspaceRow {
   id: string
@@ -25,7 +25,8 @@ export function normalizeBranch(branch: string | null | undefined): string | nul
 
 export function isLocal(row: { hostId: string | null; path: string }): boolean {
   const host = row.hostId
-  return (host === null || host === undefined || host === 'local') && row.path.startsWith('/')
+  if (host != null && host !== 'local') return false
+  return /^\/(?!\/)/.test(row.path) || /^[a-z]:[\\/]/i.test(row.path) || wslPath(row.path) !== null
 }
 
 /** Finds the `workspace.list` row for the id `workspace.readContext` gives. Orca ids look like
@@ -95,11 +96,13 @@ export class Repos {
   }
 
   private async readRemote(dir: string): Promise<RepoRef | null> {
-    const git = await this.deps.git().catch(() => null)
+    const wsl = wslPath(dir)
+    const git = wsl ? 'wsl.exe' : await this.deps.git().catch(() => null)
     if (!git) return null
+    const args = wsl ? [...wsl.gitArgs, 'remote'] : ['-C', dir, 'remote']
     const get = async (name: string): Promise<RepoRef | null> => {
       try {
-        const { stdout } = await this.deps.run(git, ['-C', dir, 'remote', 'get-url', name], {
+        const { stdout } = await this.deps.run(git, [...args, 'get-url', name], {
           timeoutMs: 10_000
         })
         return parseRepoSlug(stdout.trim())
@@ -110,7 +113,7 @@ export class Repos {
     const origin = await get('origin')
     if (origin) return origin
     try {
-      const { stdout } = await this.deps.run(git, ['-C', dir, 'remote'], { timeoutMs: 10_000 })
+      const { stdout } = await this.deps.run(git, args, { timeoutMs: 10_000 })
       const first = stdout.split('\n').map((s) => s.trim()).find((s) => s && !s.startsWith('-'))
       return first ? await get(first) : null
     } catch {
@@ -143,7 +146,7 @@ export class Repos {
     // Orca ids carry the path after `::`; use it even when the list misses the row.
     const id = context.workspaceId ?? ''
     const sep = id.indexOf('::')
-    if (sep >= 0 && id.slice(sep + 2).startsWith('/')) {
+    if (sep >= 0 && isLocal({ hostId: 'local', path: id.slice(sep + 2) })) {
       return {
         id,
         kind: 'worktree',
@@ -203,13 +206,12 @@ export class Repos {
     return options
   }
 
-  async context(viewer: () => Promise<string | null>): Promise<RepoContext> {
+  async context(): Promise<RepoContext> {
     const rows = await this.listWorkspaces()
-    const [focusedRow, projectOptions, recent, login] = await Promise.all([
+    const [focusedRow, projectOptions, recent] = await Promise.all([
       this.focused(rows),
       this.projectOptions(rows),
-      this.recent(),
-      viewer().catch(() => null)
+      this.recent()
     ])
     let current: RepoOption | null = null
     if (focusedRow && isLocal(focusedRow)) {
@@ -231,7 +233,7 @@ export class Repos {
       current,
       workspace: focusedRow ? workspaceInfo(focusedRow) : null,
       options,
-      viewer: login
+      viewer: null
     }
   }
 
@@ -257,9 +259,9 @@ export class Repos {
   /** The path of a workspace row by id (local only). */
   async pathOf(workspaceId: string): Promise<string | null> {
     const row = (await this.listWorkspaces()).find((r) => r.id === workspaceId)
-    if (row && isLocal(row)) return row.path
+    if (row) return isLocal(row) ? row.path : null
     const sep = workspaceId.indexOf('::')
     const tail = sep >= 0 ? workspaceId.slice(sep + 2) : ''
-    return tail.startsWith('/') ? tail : null
+    return isLocal({ hostId: 'local', path: tail }) ? tail : null
   }
 }
