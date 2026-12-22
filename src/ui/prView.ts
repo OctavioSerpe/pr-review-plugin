@@ -19,7 +19,7 @@ import type {
   ReviewThread,
   ThreadComment
 } from '../protocol.ts'
-import { reviewBadgeInfo, reviewPeople } from '../shared/approvals.ts'
+import { prStatus, whoShort } from '../shared/approvals.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
@@ -120,29 +120,42 @@ export function checksBadge(checks: ChecksSummary, onClick?: () => void): HTMLEl
   )
 }
 
-/** The review badge with who decided it: `✓ Approved · nico +1`, the full list in the tooltip. */
-export function reviewBadge(pr: Pick<PrSummary, 'reviewDecision' | 'approvedBy' | 'changesRequestedBy'> & { reviewers?: Reviewer[] }): HTMLElement | null {
-  const people = pr.reviewers ? reviewPeople(pr.reviewers) : { approvedBy: pr.approvedBy, changesRequestedBy: pr.changesRequestedBy }
-  const info = reviewBadgeInfo(pr.reviewDecision, people)
-  if (!info) return null
-  const look = {
-    approved: { tone: 'tone-success', ic: 'check', label: t('pr.approved') },
-    changes: { tone: 'tone-failure', ic: 'review', label: t('pr.changesRequested') },
-    required: { tone: 'tone-pending', ic: 'eye', label: t('pr.reviewRequired') }
-  }[info.kind]
-  return h(
-    'span',
-    { class: `badge review-badge ${look.tone}`, title: info.title },
-    icon(look.ic, 11),
-    look.label,
-    info.who ? whoEl(info.who) : null
-  )
+type StatusPr = Pick<PrSummary, 'reviewDecision' | 'reviewers' | 'mergeable' | 'unresolvedThreads'> & { state?: string }
+
+/** Review with who decided it (`Changes requested · sol`, `✓ Approved · nico +1`, `Review
+ *  requested · lu`, every reviewer in the tooltip), approvals next to a change request, conflicts
+ *  and open conversations: the same badges in the Batch Hub rows, the PR header, its side rail and
+ *  the sidebar PR list (shared/approvals.ts decides). */
+export function statusBadges(pr: StatusPr): HTMLElement[] {
+  const status = prStatus(pr)
+  const out: HTMLElement[] = []
+  const info = status.review
+  if (info) {
+    const look = {
+      changes: { tone: 'tone-failure', ic: 'review', label: t('pr.changesRequested') },
+      approved: { tone: 'tone-success', ic: 'check', label: t('pr.approved') },
+      requested: { tone: 'tone-pending', ic: 'eye', label: t('pr.reviewRequested') },
+      required: { tone: 'tone-pending', ic: 'eye', label: t('pr.reviewRequired') }
+    }[info.kind]
+    out.push(h('span', { class: `badge review-badge review-${info.kind} ${look.tone}`, title: info.title }, icon(look.ic, 11), h('span', { class: 'badge-label' }, look.label), info.who ? whoEl(info.who) : null))
+    // Approved by someone while another asked for changes: both stay visible.
+    if (info.alsoApproved.length) {
+      out.push(h('span', { class: 'badge review-badge review-also tone-success', title: info.title }, icon('check', 11), whoEl(whoShort(info.alsoApproved), false)))
+    }
+  }
+  if (status.conflicts) {
+    out.push(h('span', { class: 'badge status-conflicts tone-failure', title: t('pr.conflictsTitle') }, icon('warning', 11), h('span', { class: 'badge-label' }, t('pr.conflicts'))))
+  }
+  if (status.unresolved) {
+    out.push(h('span', { class: 'badge status-unresolved', title: status.unresolvedTitle, 'aria-label': status.unresolvedTitle }, icon('comment', 11), String(status.unresolved)))
+  }
+  return out
 }
 
 /** `· nico +1`: a long login is cut, the `+N` always shows. */
-function whoEl(who: string): HTMLElement {
+function whoEl(who: string, dot = true): HTMLElement {
   const m = /^(.*?)( \+\d+)?$/.exec(who)
-  return h('span', { class: 'badge-who-wrap' }, h('span', { class: 'badge-who' }, `· ${m?.[1] ?? who}`), m?.[2] ? h('span', { class: 'badge-more' }, m[2]) : null)
+  return h('span', { class: 'badge-who-wrap' }, dot ? h('span', { class: 'badge-dot' }, '· ') : null, h('span', { class: 'badge-who' }, m?.[1] ?? who), m?.[2] ? h('span', { class: 'badge-more' }, m[2]) : null)
 }
 
 export function diffBar(add: number, del: number): HTMLElement {
@@ -1027,7 +1040,7 @@ export class PrView {
             : h('span', { class: 'c-red' }, this.error ?? `${o.repo}#${o.number}`)
       ),
       pr ? stat(pr.additions, pr.deletions) : null,
-      pr && pr.state === 'OPEN' ? reviewBadge(pr) : null,
+      pr && pr.state === 'OPEN' ? h('span', { class: 'top-status' }, statusBadges(pr)) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       copyBtn,
@@ -1611,7 +1624,7 @@ export class PrView {
       h(
         'div',
         { class: 'rail-inner' },
-        h('div', { class: 'rail-section' }, h('div', { class: 'rail-h' }, 'Status'), h('div', { class: 'rail-row' }, stateBadge(pr), pr.state === 'OPEN' ? reviewBadge(pr) : null)),
+        h('div', { class: 'rail-section' }, h('div', { class: 'rail-h' }, 'Status'), h('div', { class: 'rail-row rail-status' }, stateBadge(pr), pr.state === 'OPEN' ? statusBadges(pr) : null)),
         h(
           'div',
           { class: 'rail-section' },

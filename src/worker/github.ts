@@ -37,8 +37,16 @@ export const LIST_FIELDS = [
   'updatedAt',
   'url',
   'latestReviews',
-  'reviewRequests'
+  'reviewRequests',
+  'mergeable'
 ].join(',')
+
+/** How many review conversations are still open: one light query for a Batch Hub row. */
+export const UNRESOLVED_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) { reviewThreads(first: 100) { nodes { isResolved } } }
+  }
+}`
 
 export const VIEW_FIELDS = [
   'number',
@@ -134,7 +142,8 @@ export function toSummary(raw: RawPr, withCheckItems = false): PrSummary {
     isDraft: Boolean(raw.isDraft),
     state: prState(raw.state),
     reviewDecision: str(raw.reviewDecision),
-    ...reviewedBy(raw, login(author)),
+    ...(Array.isArray(raw.latestReviews) ? { reviewers: toReviewers(raw.reviewRequests, raw.latestReviews, login(author)) } : {}),
+    ...(str(raw.mergeable) ? { mergeable: str(raw.mergeable) } : {}),
     checks: summarizeChecks(raw.statusCheckRollup, withCheckItems),
     additions: num(raw.additions),
     deletions: num(raw.deletions),
@@ -193,17 +202,6 @@ export function restComment(c: InlineCommentInput): Record<string, unknown> {
 const REVIEW_STATES: ReviewerState[] = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']
 
 /** Requested reviewers (pending) merged with everyone's latest review. */
-/** Who approved and who asked for changes, by their latest review (a re-requested review is
- *  pending again); absent when the PR came without its reviews. */
-function reviewedBy(raw: RawPr, author: string): { approvedBy?: string[]; changesRequestedBy?: string[] } {
-  if (!Array.isArray(raw.latestReviews)) return {}
-  const users = toReviewers(raw.reviewRequests, raw.latestReviews, author).filter((r) => r.kind === 'user')
-  return {
-    approvedBy: users.filter((r) => r.state === 'APPROVED').map((r) => r.login),
-    changesRequestedBy: users.filter((r) => r.state === 'CHANGES_REQUESTED').map((r) => r.login)
-  }
-}
-
 export function toReviewers(requests: unknown, latest: unknown, author: string): Reviewer[] {
   const out = new Map<string, Reviewer>()
   for (const r of (Array.isArray(latest) ? latest : []) as Record<string, unknown>[]) {
@@ -332,8 +330,24 @@ export class GitHub {
 
   /** One PR's row fields (state, checks, review, size): one `gh pr view`, for the Batch Hub. */
   async summary(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrSummary> {
-    const raw = await this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal })
-    return toSummary(raw)
+    const [raw, unresolved] = await Promise.all([
+      this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal }),
+      this.unresolvedThreads(ref, number, signal)
+    ])
+    return { ...toSummary(raw), ...(unresolved === null ? {} : { unresolvedThreads: unresolved }) }
+  }
+
+  /** Open review conversations (first 100), or null when GitHub would not say: the row then
+   *  simply shows no count. */
+  async unresolvedThreads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<number | null> {
+    type Out = { repository?: { pullRequest?: { reviewThreads?: { nodes?: { isResolved?: boolean }[] } } } }
+    try {
+      const data = await this.graphql<Out>(ref, UNRESOLVED_QUERY, { owner: ref.owner, repo: ref.repo, number }, signal)
+      const nodes = data.repository?.pullRequest?.reviewThreads?.nodes
+      return Array.isArray(nodes) ? nodes.filter((n) => n && n.isResolved === false).length : null
+    } catch {
+      return null
+    }
   }
 
   async threads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<ReviewThread[]> {
@@ -412,6 +426,7 @@ export class GitHub {
       mergeStateStatus: str(raw.mergeStateStatus),
       commits: toCommits(raw.commits),
       reviewers: toReviewers(raw.reviewRequests, raw.latestReviews, login(raw.author as Author)),
+      unresolvedThreads: threads.filter((th) => !th.isResolved).length,
       comments,
       reviews,
       threads,

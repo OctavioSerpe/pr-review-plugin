@@ -339,6 +339,10 @@ a { color: var(--primary); }
 .btn-kbd { margin-left: 2px; font-family: var(--mono); font-size: 10.5px; font-weight: 450; opacity: .72; letter-spacing: .02em; }
 .badge-who-wrap { display: inline-flex; min-width: 0; white-space: pre; font-weight: 450; opacity: .92; }
 .badge-who { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.top-status { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.rail-row.rail-status { flex-wrap: wrap; gap: 4px 6px; padding-top: 3px; padding-bottom: 3px; }
+.badge.status-unresolved { gap: 3px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.badge.review-also { padding: 0 6px; }
 .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--muted-fg); font-size: 11px; line-height: 16px; text-align: center; font-weight: 500; }
 .count.on-primary { background: rgba(255,255,255,.22); color: inherit; }
 
@@ -1108,10 +1112,13 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bh-row.loading .bh-actions { opacity: 0; pointer-events: none; }
 .bh-row.loading:hover .bh-actions, .bh-row.loading:focus-within .bh-actions { opacity: 1; pointer-events: auto; }
 .bh-remove:hover { color: var(--red); }
-.prv.compact .bh-review, .prv.compact .bh-row .stat { display: none; }
+.prv.compact .bh-row .stat { display: none; }
 /* As the list narrows, drop the stat first, then the state badge (the row icon shows it). */
 @container (max-width: 860px) { .bh-row .stat { display: none; } }
 @container (max-width: 760px) { .bh-state { display: none; } }
+/* Narrow hub: the badges keep their icon, colour and who; the words go to the tooltip. */
+@container (max-width: 640px) { .bh-row .badge-who { max-width: 72px; } }
+@container (max-width: 560px) { .bh-row .review-badge:has(.badge-who-wrap) .badge-label, .bh-row .review-badge .badge-dot, .bh-row .status-conflicts .badge-label { display: none; } }
 .bh-hint { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted-fg); font-size: 12px; text-align: left; background: none; cursor: text; }
 .bh-hint:hover { color: var(--fg); border-color: var(--muted-fg); }
 .bh-hint[hidden] { display: none; }

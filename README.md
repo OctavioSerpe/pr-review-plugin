@@ -32,7 +32,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 - **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
 - **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
-- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, review decision with who decided it (`✓ Approved · nico +1`, the full list in the tooltip) and `+additions −deletions`. In a narrow tab the less important badges hide first. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
+- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, the PR's status (see [Review status, at a glance](#review-status-at-a-glance)) and `+additions −deletions`. In a narrow tab the less important badges hide first, and the status badges keep their icon and names while their words move to the tooltip. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
 - **Row buttons** (on hover): open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
 - **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
@@ -120,7 +120,12 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place, private GitHub attachments (`github.com/user-attachments/...`) included. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
 - Click a commit to open its diff, or expand it to read the full message.
 - A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
-- **Who approved, at a glance.** The review badge names who decided it: `✓ Approved · nico +1` or `Changes requested · sol`, with `Approved by @nico, @agustin` in the tooltip. It shows in the PR header (on Overview and on Diff), the side rail, the PR list in the sidebar and the Batch Hub rows. A review that was asked for again no longer counts. When the repository requires no review, GitHub reports no decision; the badge then follows the reviews themselves.
+- <a id="review-status-at-a-glance"></a>**Review status, at a glance.** The same badges show in the Batch Hub rows, the PR header (on Overview and on Diff), the side rail and the PR list in the sidebar:
+  - `Changes requested · sol` (red) when anyone asked for changes. If someone else approved, a green `✓ nico +1` badge sits next to it.
+  - `✓ Approved · nico +1` (green) when someone approved.
+  - `Review requested · lu` while a review is asked for and not given yet, or `Review required` when GitHub requires one and nobody is assigned. When the repository wants more approvals than it has, the approvals show next to it.
+  - `Conflicts` (red) when the PR conflicts with its base branch, and `💬 3` for review conversations not resolved yet.
+  - The tooltip lists every reviewer and what they said. A review that was asked for again no longer counts. When the repository requires no review, GitHub leaves its review decision empty; the badges then follow the reviews themselves.
 - Changed files grouped as implementation, tests and docs.
 
 ## Native Dark, Light & Auto Theme
@@ -181,7 +186,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 - Each chat message is one headless turn of the agent CLI on your machine. It is read-only by default: Claude Code runs with `--disallowedTools Edit,Write,NotebookEdit`, Codex with `-s read-only`, Antigravity with a `write_file(*)` deny rule and Devin with `--permission-mode normal`.
 - With **Allow edits** on, each CLI gets its own way to edit and run commands without an approval prompt nobody could answer: Claude Code `--permission-mode acceptEdits --allowedTools Bash,Edit,Write,NotebookEdit`, Codex `-s danger-full-access` (its `workspace-write` sandbox keeps `.git` read-only, so it could not commit), Antigravity an allow rule for `write_file(*)` and `run_command(*)`, and Devin `--permission-mode dangerous`. These run as your user, with your `gh` and `git` credentials, so turn the toggle on only when you want the agent to act.
 - Attached images are saved in a private folder under your system temp folder (`pr-review-chat-attachments`), one folder per message, and removed after a day. Codex gets them with `--image`; Claude Code and Antigravity get access to that folder with `--add-dir` and open the images by path, as Devin does. Text files go into the message itself. Chat history keeps only file names and small thumbnails.
-- A Batch Hub loads its PRs at most 4 at a time with `gh pr view`. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
+- A Batch Hub loads its PRs at most 4 at a time with `gh pr view`, plus one small GraphQL query per PR to count its open conversations. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
 - PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working.
 
 ## License

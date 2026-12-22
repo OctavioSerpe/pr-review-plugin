@@ -6,7 +6,7 @@ import { errorText, load, openExternal, request, save, themeButton, toast } from
 import { dateLocale, t } from '../shared/i18n.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
 import { linkPlaceholders, linkState, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openBar.ts'
-import { checksBadge, PrView, reviewBadge } from './prView.ts'
+import { checksBadge, PrView, statusBadges } from './prView.ts'
 
 type Filter = 'open' | 'draft' | 'closed'
 
@@ -605,7 +605,7 @@ export class PanelApp {
           { class: 'pr-badges' },
           pr.isDraft && pr.state === 'OPEN' ? h('span', { class: 'badge' }, t('common.draft')) : null,
           checksBadge(pr.checks),
-          reviewBadge(pr),
+          ...statusBadges(pr),
           h('span', { class: 'badge', style: 'gap:5px' }, h('span', { class: 'adds' }, `+${pr.additions}`), h('span', { class: 'dels' }, `−${pr.deletions}`))
         )
       ),

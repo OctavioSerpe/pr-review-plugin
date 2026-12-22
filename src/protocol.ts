@@ -67,10 +67,12 @@ export interface PrSummary {
   state: PrState
   /** `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or '' */
   reviewDecision: string
-  /** Logins whose latest review approves (absent: not loaded). */
-  approvedBy?: string[]
-  /** Logins whose latest review asks for changes. */
-  changesRequestedBy?: string[]
+  /** Each reviewer's latest review, or PENDING for a review asked for (absent: not loaded). */
+  reviewers?: Reviewer[]
+  /** MERGEABLE, CONFLICTING or UNKNOWN (absent: not loaded). */
+  mergeable?: string
+  /** Review conversations not resolved yet (absent: not loaded). */
+  unresolvedThreads?: number
   checks: ChecksSummary
   additions: number
   deletions: number

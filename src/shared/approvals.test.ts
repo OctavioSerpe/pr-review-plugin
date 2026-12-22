@@ -1,7 +1,10 @@
-// Who approved a PR or asked for changes, as the review badges show it.
+// A PR's review state as every badge shows it (Batch Hub rows, PR header, side rail, PR list).
 import { assert, test } from 'orca/testing'
-import { reviewBadgeInfo, reviewPeople, whoList, whoShort } from './approvals.ts'
+import type { Reviewer, ReviewerState } from '../protocol.ts'
+import { prStatus, reviewBadgeInfo, reviewPeople, whoList, whoShort } from './approvals.ts'
 import { setLang } from './i18n.ts'
+
+const rv = (login: string, state: ReviewerState): Reviewer => ({ login, kind: 'user', state })
 
 test('names: first one, then +N; the tooltip lists them all', () => {
   assert.equal(whoShort([]), '')
@@ -9,35 +12,83 @@ test('names: first one, then +N; the tooltip lists them all', () => {
   assert.equal(whoShort(['nico', 'agustin']), 'nico +1')
   assert.equal(whoShort(['nico', 'agustin', 'sol']), 'nico +2')
   assert.equal(whoList(['nico', 'agustin']), '@nico, @agustin')
-  assert.deepEqual(
-    reviewPeople([
-      { login: 'nico', kind: 'user', state: 'APPROVED' },
-      { login: 'acme/core', kind: 'team', state: 'PENDING' },
-      { login: 'sol', kind: 'user', state: 'CHANGES_REQUESTED' },
-      { login: 'agustin', kind: 'user', state: 'APPROVED' },
-      { login: 'lu', kind: 'user', state: 'COMMENTED' }
-    ]),
-    { approvedBy: ['nico', 'agustin'], changesRequestedBy: ['sol'] }
-  )
-  assert.deepEqual(reviewPeople(undefined), { approvedBy: [], changesRequestedBy: [] })
+  assert.deepEqual(reviewPeople([rv('sol', 'CHANGES_REQUESTED'), rv('nico', 'APPROVED'), rv('lu', 'PENDING'), rv('ana', 'COMMENTED'), rv('old', 'DISMISSED')]), {
+    approvedBy: ['nico'],
+    changesRequestedBy: ['sol'],
+    requested: ['lu'],
+    commented: ['ana']
+  })
+  assert.deepEqual(reviewPeople(null), { approvedBy: [], changesRequestedBy: [], requested: [], commented: [] })
 })
 
-test('the badge says who approved or asked for changes, in English and Spanish', () => {
+test('GitHub leaves reviewDecision empty or null: a change request still shows', () => {
   setLang('en')
-  assert.deepEqual(reviewBadgeInfo('APPROVED', { approvedBy: ['nico', 'agustin'] }), { kind: 'approved', who: 'nico +1', title: 'Approved by @nico, @agustin' })
-  assert.deepEqual(reviewBadgeInfo('APPROVED', {}), { kind: 'approved', who: '', title: 'Approved' }, 'reviews not loaded: as before')
-  const changes = reviewBadgeInfo('CHANGES_REQUESTED', { approvedBy: ['nico'], changesRequestedBy: ['sol'] })
-  assert.deepEqual(changes, { kind: 'changes', who: 'sol', title: 'Changes requested by @sol\nApproved by @nico' })
-  assert.deepEqual(reviewBadgeInfo('REVIEW_REQUIRED', { approvedBy: ['nico'] }), { kind: 'required', who: '✓ 1', title: 'Review required · approved so far by @nico' })
-  assert.deepEqual(reviewBadgeInfo('REVIEW_REQUIRED', { approvedBy: [] }), { kind: 'required', who: '', title: 'Review required' })
-  // No review required by the repository: GitHub leaves the decision empty, the reviews decide.
-  assert.equal(reviewBadgeInfo('', { approvedBy: ['nico'] })?.kind, 'approved')
-  assert.equal(reviewBadgeInfo('', { approvedBy: ['nico'], changesRequestedBy: ['sol'] })?.kind, 'changes')
-  assert.equal(reviewBadgeInfo('', { approvedBy: [] }), null)
-  assert.equal(reviewBadgeInfo('', null), null)
+  for (const decision of ['', null, undefined]) {
+    const info = reviewBadgeInfo(decision, [rv('sol', 'CHANGES_REQUESTED')])
+    assert.deepEqual(info, { kind: 'changes', who: 'sol', title: 'Changes requested\nChanges requested: @sol', alsoApproved: [] }, String(decision))
+  }
+})
 
+test('GitHub leaves reviewDecision empty or null: an approval still shows', () => {
+  setLang('en')
+  for (const decision of ['', null]) {
+    const info = reviewBadgeInfo(decision, [rv('nico', 'APPROVED'), rv('agustin', 'APPROVED')])
+    assert.deepEqual(info, { kind: 'approved', who: 'nico +1', title: 'Approved\nApproved: @nico, @agustin', alsoApproved: [] })
+  }
+})
+
+test('one approves and another asks for changes: changes requested wins, the approval stays visible', () => {
+  setLang('en')
+  const reviewers = [rv('sol', 'CHANGES_REQUESTED'), rv('nico', 'APPROVED'), rv('ana', 'COMMENTED')]
+  for (const decision of ['', null, 'CHANGES_REQUESTED', 'APPROVED', 'REVIEW_REQUIRED']) {
+    const info = reviewBadgeInfo(decision, reviewers)
+    assert.equal(info?.kind, 'changes', String(decision))
+    assert.equal(info?.who, 'sol')
+    assert.deepEqual(info?.alsoApproved, ['nico'])
+    assert.equal(info?.title, 'Changes requested\nChanges requested: @sol\nApproved: @nico\nCommented: @ana')
+  }
+})
+
+test('reviews asked for, review required, and the decision alone', () => {
+  setLang('en')
+  const requested = reviewBadgeInfo('', [rv('lu', 'PENDING'), rv('org/core', 'PENDING')])
+  assert.deepEqual(requested, { kind: 'requested', who: 'lu +1', title: 'Review requested\nReview requested: @lu, @org/core', alsoApproved: [] })
+  assert.equal(reviewBadgeInfo('REVIEW_REQUIRED', [rv('lu', 'PENDING')])?.kind, 'requested', 'who it waits on beats the generic label')
+  assert.deepEqual(reviewBadgeInfo('REVIEW_REQUIRED', []), { kind: 'required', who: '', title: 'Review required', alsoApproved: [] })
+  // One approval of the two the repository wants: not approved yet, but the approval shows.
+  const partly = reviewBadgeInfo('REVIEW_REQUIRED', [rv('nico', 'APPROVED')])
+  assert.equal(partly?.kind, 'required')
+  assert.deepEqual(partly?.alsoApproved, ['nico'])
+  assert.equal(partly?.title, 'Review required\nApproved: @nico')
+  // Reviews not loaded: the decision alone, as before.
+  assert.deepEqual(reviewBadgeInfo('APPROVED', undefined), { kind: 'approved', who: '', title: 'Approved', alsoApproved: [] })
+  assert.equal(reviewBadgeInfo('CHANGES_REQUESTED', undefined)?.kind, 'changes')
+  assert.equal(reviewBadgeInfo('', [rv('ana', 'COMMENTED')]), null, 'a comment alone is no decision')
+  assert.equal(reviewBadgeInfo('', null), null)
+})
+
+test('conflicts and open conversations, only while the PR is open', () => {
+  setLang('en')
+  const open = prStatus({ state: 'OPEN', reviewDecision: '', reviewers: [rv('sol', 'CHANGES_REQUESTED')], mergeable: 'CONFLICTING', unresolvedThreads: 3 })
+  assert.equal(open.review?.kind, 'changes')
+  assert.equal(open.conflicts, true)
+  assert.equal(open.unresolved, 3)
+  assert.equal(open.unresolvedTitle, '3 unresolved conversations')
+  assert.equal(prStatus({ reviewDecision: null, unresolvedThreads: 1 }).unresolvedTitle, '1 unresolved conversation')
+  const quiet = prStatus({ state: 'OPEN', reviewDecision: null, mergeable: 'MERGEABLE', unresolvedThreads: 0 })
+  assert.deepEqual(quiet, { review: null, conflicts: false, unresolved: null, unresolvedTitle: '' })
+  assert.equal(prStatus({ state: 'OPEN', reviewDecision: null, mergeable: 'UNKNOWN' }).conflicts, false)
+  assert.equal(prStatus({ state: 'OPEN', reviewDecision: null }).unresolved, null, 'not loaded')
+  const merged = prStatus({ state: 'MERGED', reviewDecision: 'APPROVED', mergeable: 'CONFLICTING', unresolvedThreads: 2 })
+  assert.equal(merged.conflicts, false)
+  assert.equal(merged.unresolved, null)
+  assert.equal(merged.review?.kind, 'approved')
+})
+
+test('Spanish', () => {
   setLang('es')
-  assert.equal(reviewBadgeInfo('APPROVED', { approvedBy: ['nico', 'agustin'] })?.title, 'Aprobado por @nico, @agustin')
-  assert.equal(reviewBadgeInfo('CHANGES_REQUESTED', { changesRequestedBy: ['sol'] })?.title, 'Cambios pedidos por @sol')
+  const info = reviewBadgeInfo(null, [rv('sol', 'CHANGES_REQUESTED'), rv('nico', 'APPROVED'), rv('lu', 'PENDING')])
+  assert.equal(info?.title, 'Cambios pedidos\nPidió cambios: @sol\nAprobó: @nico\nReview pedida a: @lu')
+  assert.equal(prStatus({ reviewDecision: '', unresolvedThreads: 2 }).unresolvedTitle, '2 conversaciones sin resolver')
   setLang('en')
 })

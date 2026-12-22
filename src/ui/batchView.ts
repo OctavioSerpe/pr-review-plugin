@@ -9,7 +9,7 @@ import { batchCounts, batchRepos, filterBatch, itemKey, type BatchFilter } from 
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { avatar, h, icon, relTime, replace } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
-import { checksBadge, PrView, reviewBadge, stat, stateBadge, stateIcon } from './prView.ts'
+import { checksBadge, PrView, stat, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { prWebUrl } from './review.ts'
 
 interface BatchPrefs {
@@ -710,7 +710,7 @@ export class BatchView {
         h('div', { class: 'bh-meta' }, avatar(pr.author, 14), h('span', null, pr.author), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted', title: pr.updatedAt }, relTime(pr.updatedAt)))
       ),
       // An open PR needs no state badge: the row icon already shows it.
-      h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, tag(reviewBadge(pr), 'bh-review')),
+      h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, ...statusBadges(pr).map((el) => tag(el, 'bh-review'))),
       stat(pr.additions, pr.deletions),
       this.actions(p)
     )

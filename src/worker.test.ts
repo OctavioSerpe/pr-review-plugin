@@ -168,7 +168,8 @@ const LIST_JSON = JSON.stringify([
       { author: { login: 'lu' }, state: 'APPROVED' }
     ],
     // lu's review was asked for again: it is pending, not an approval any more.
-    reviewRequests: [{ __typename: 'User', login: 'lu' }]
+    reviewRequests: [{ __typename: 'User', login: 'lu' }],
+    mergeable: 'CONFLICTING'
   }
 ])
 
@@ -259,9 +260,16 @@ test('pr.list runs gh pr list and summarizes checks', async () => {
   assert.equal(pr.author, 'alice')
   assert.deepEqual(pr.checks, { state: 'failure', total: 3, passed: 1, failed: 1, pending: 1, skipped: 0 })
   assert.equal(pr.reviewDecision, 'REVIEW_REQUIRED')
-  assert.ok(LIST_FIELDS.split(',').includes('latestReviews') && LIST_FIELDS.split(',').includes('reviewRequests'))
-  assert.deepEqual(pr.approvedBy, ['agustin', 'nico'], 'who approved, for the list badge')
-  assert.deepEqual(pr.changesRequestedBy, ['sol'])
+  for (const f of ['latestReviews', 'reviewRequests', 'mergeable']) assert.ok(LIST_FIELDS.split(',').includes(f), f)
+  // Every reviewer and their latest state, for the shared status badges: the author and a
+  // re-requested approval (lu, pending again) do not count as decisions.
+  assert.deepEqual(pr.reviewers, [
+    { login: 'sol', kind: 'user', state: 'CHANGES_REQUESTED' },
+    { login: 'agustin', kind: 'user', state: 'APPROVED' },
+    { login: 'nico', kind: 'user', state: 'APPROVED' },
+    { login: 'lu', kind: 'user', state: 'PENDING' }
+  ])
+  assert.equal(pr.mergeable, 'CONFLICTING')
   assert.deepEqual(mounted.refusals, [])
   await mounted.deactivate()
 })
@@ -1673,7 +1681,18 @@ test('batch.load loads every row on its own: posts each one, and an error stays 
   const w = worker([
     [new RegExp(`^gh pr view 7 --repo octo/demo --json ${fields}$`), summaryJson(7)],
     [new RegExp(`^gh pr view 8 --repo octo/demo --json ${fields}$`), new Error('GraphQL: Could not resolve to a PullRequest with the number of 8.')],
-    [new RegExp(`^gh pr view 3 --repo acme/web --json ${fields}$`), summaryJson(3, { state: 'MERGED', title: 'Web side' })]
+    [new RegExp(`^gh pr view 3 --repo acme/web --json ${fields}$`), summaryJson(3, { state: 'MERGED', title: 'Web side' })],
+    [
+      /^gh api graphql --input -$/,
+      (call) => {
+        const { query, variables } = JSON.parse(call.input ?? '{}') as { query: string; variables: { number: number } }
+        assert.match(query, /reviewThreads/)
+        // #7 has two open conversations and a resolved one; #3 cannot be asked (the row has no count).
+        if (variables.number === 3) return new Error('HTTP 502')
+        const nodes = variables.number === 7 ? [{ isResolved: false }, { isResolved: true }, { isResolved: false }] : []
+        return JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } })
+      }
+    ]
   ])
   const mounted = await w.mount()
   const prs = [
@@ -1689,6 +1708,10 @@ test('batch.load loads every row on its own: posts each one, and an error stays 
   ])
   assert.match(out.items[1].error ?? '', /Could not resolve/)
   assert.equal(out.items[0].pr?.checks.state, 'failure')
+  assert.equal(out.items[0].pr?.unresolvedThreads, 2, 'open conversations, for the 💬 badge')
+  assert.equal(out.items[0].pr?.mergeable, 'CONFLICTING')
+  assert.equal(out.items[0].pr?.reviewers?.[0]?.state, 'CHANGES_REQUESTED')
+  assert.equal(out.items[2].pr?.unresolvedThreads, undefined, 'a failed count leaves the row as it was')
   const posted = mounted.posts.filter((p) => p.event === 'batch.item').map((p) => p.payload as { id: string; index: number })
   assert.deepEqual(posted.map((p) => p.id), ['b1', 'b1', 'b1'])
   assert.deepEqual(posted.map((p) => p.index).sort(), [0, 1, 2])
@@ -1697,7 +1720,7 @@ test('batch.load loads every row on its own: posts each one, and an error stays 
   await mounted.request('batch.load', { id: 'b1', prs: prs.slice(0, 1) })
   assert.equal(w.runner.calls.length, before)
   await mounted.request('batch.load', { id: 'b1', prs: prs.slice(0, 1), refresh: true })
-  assert.equal(w.runner.calls.length, before + 1)
+  assert.equal(w.runner.calls.length, before + 2, 'gh pr view and the conversations count')
   await assert.rejects(mounted.request('batch.load', { id: '../x', prs }), hasCode('invalid_params'))
   await mounted.deactivate()
 })
