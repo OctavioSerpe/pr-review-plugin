@@ -859,6 +859,59 @@ test('chat.send streams claude output, saves history and resumes the session', a
   await mounted.deactivate()
 })
 
+test('chat.send in edit mode starts a new session with the edit flags and rules, and chat.done says so', async () => {
+  let branch = 'main'
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^git -C \/Users\/me\/code\/demo branch --show-current$/, () => `${branch}\n`]], {
+    host: workspaceHost(),
+    script: (_child, emit, close) => {
+      for (const line of STREAM) emit(line)
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  const dones = () => mounted.posts.filter((p) => p.event === 'chat.done').map((p) => p.payload as { mode?: string; message: { by?: { mode?: string } } })
+  const systemOf = (args: string[]) => args[args.indexOf('--append-system-prompt') + 1]
+
+  // Read-only by default: write tools denied, the toggle mentioned, no mode on chat.done.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: '¿Qué hace?' })
+  await until(() => dones().length === 1)
+  const read = w.spawner.children[0]
+  assert.ok(read.args.includes('--disallowedTools') && !read.args.includes('--permission-mode'))
+  assert.ok(systemOf(read.args).includes('"Allow edits"'))
+  assert.equal(dones()[0].mode, undefined)
+  assert.equal(dones()[0].message.by?.mode, undefined)
+
+  // Edits on: a new session (the old one keeps its read-only rules) that gets the chat so far.
+  const sent = await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Commiteá el fix', mode: 'edit' })
+  assert.equal(sent.by.mode, 'edit')
+  await until(() => dones().length === 2)
+  const edit = w.spawner.children[1]
+  assert.ok(!edit.args.includes('--resume'), 'a mode change starts a new session')
+  assert.ok(!edit.args.includes('--disallowedTools'))
+  assert.deepEqual(edit.args.slice(edit.args.indexOf('--permission-mode'), edit.args.indexOf('--permission-mode') + 4), ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash,Edit,Write,NotebookEdit'])
+  const rules = systemOf(edit.args)
+  assert.ok(rules.includes('octo/demo#7 (head branch `feat`'))
+  assert.ok(rules.includes('currently on branch `main`') && rules.includes('git worktree add'), 'the user is on another branch')
+  assert.ok(edit.input.includes('# Earlier conversation about this PR') && edit.input.includes('# Pull request context'))
+  assert.equal(dones()[1].mode, 'edit', 'views reload the PR after an answer with edits allowed')
+  assert.equal(dones()[1].message.by?.mode, 'edit')
+  assert.equal((await mounted.request('chat.history', { repo: REPO, number: 7 })).mode, 'edit')
+
+  // Same mode again: the session resumes; on the PR's branch the rules say so.
+  branch = 'feat'
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Y pusheá', mode: 'edit' })
+  await until(() => dones().length === 3)
+  assert.deepEqual(w.spawner.children[2].args.slice(-2), ['--resume', 'sess-1'])
+
+  // Back to read-only (or anything that is not "edit"): a new read-only session.
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Ok', mode: 'yolo' as never })
+  await until(() => dones().length === 4)
+  const back = w.spawner.children[3]
+  assert.ok(!back.args.includes('--resume') && back.args.includes('--disallowedTools'))
+  assert.equal(dones()[3].mode, undefined)
+  await mounted.deactivate()
+})
+
 test('chat.send with @file sends the tagged file diff and its content at the PR head', async () => {
   const host = workspaceHost()
   const w = worker(

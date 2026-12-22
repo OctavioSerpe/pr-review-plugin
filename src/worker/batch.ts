@@ -1,6 +1,7 @@
 // A group of PRs opened together (the Batch Hub): loading them a few at a time, and the context the
 // group's agent chat gets (every PR, trimmed to fit). Pure, except `mapLimit`'s timing.
 import type { DiffFileWire, PrDetail } from '../protocol.ts'
+import { READ_ONLY_RULES } from './modes.ts'
 
 /** How many PRs load at once (each is one or two `gh` calls). */
 export const BATCH_CONCURRENCY = 4
@@ -61,13 +62,13 @@ function cut(text: string, max: number, note = '…(truncated)'): string {
   return text.length > max ? `${text.slice(0, max)}\n${note}` : text
 }
 
-export function batchSystemPrompt(count: number, hasCheckout: boolean): string {
+/** `rules`: what the chat's mode allows (see modes.ts); read-only unless given. */
+export function batchSystemPrompt(count: number, hasCheckout: boolean, rules: string = READ_ONLY_RULES): string {
   return [
     `You are a code-review assistant embedded in Orca's PR Review plugin, helping the user review a group of ${count} related GitHub pull requests at once (possibly across several repositories).`,
     'A compact context for every PR (description, changed files and a trimmed diff) is included in the conversation; PRs the user mentions with @ come with their full diff.',
-    hasCheckout
-      ? 'Your working directory is a local checkout of one of these repositories: you may read files there, but never modify files and never run commands that change anything.'
-      : 'Answer from the PR context.',
+    hasCheckout ? 'Your working directory is a local checkout of one of these repositories: read files there to answer.' : 'Answer from the PR context.',
+    rules,
     'Always name PRs as owner/repo#number. Answer in the same language the user writes in, concisely, using GitHub-flavored Markdown.'
   ].join(' ')
 }

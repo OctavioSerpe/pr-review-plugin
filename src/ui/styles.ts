@@ -940,6 +940,14 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-t-chev { color: var(--muted-fg); opacity: .65; flex: none; margin-left: -1px; transition: transform .15s; }
 .ap-trigger.open .ap-t-chev { transform: rotate(180deg); }
 
+/* Read-only / Allow edits: quiet while read-only, a warm tint once the agent may change things. */
+.mode-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; margin-left: 2px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted-fg); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; transition: background-color .12s, border-color .12s, color .12s; }
+.mode-btn:hover { background: var(--surface-2); color: var(--fg); }
+.mode-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.mode-btn.edit { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 11%, transparent); border-color: color-mix(in srgb, var(--yellow) 30%, transparent); }
+.mode-btn.edit:hover { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); }
+.msg-mode { display: inline-flex; align-items: center; color: var(--yellow); margin-left: -1px; }
+
 /* The picker sits above the input box (and the quick chips over it): its own stacking layer,
    an opaque background and no fade, so nothing from the chat ever shows through or on top. */
 .ap-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 1000; isolation: isolate; opacity: 1; width: min(400px, 100%); max-height: var(--ap-max, 400px); display: flex; flex-direction: column; background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; animation: pop-in .12s ease-out; }

@@ -224,7 +224,8 @@ export class PrView {
       launchAgent: (instructions, agent) => this.launchAgent(instructions, agent),
       agentWorkspace: async () =>
         (await request('pr.agentWorkspace', { repo: opts.repo, headRefName: this.pr?.headRefName })).workspace,
-      close: () => this.toggleChat(false)
+      close: () => this.toggleChat(false),
+      onAgentEdited: () => void this.afterAgentEdit()
     })
     this.paneTabs = h('div', { class: 'pane-tabs', role: 'tablist', hidden: true })
     this.defView = new DefinitionView({
@@ -395,6 +396,17 @@ export class PrView {
   private async refresh(): Promise<void> {
     this.fileCache.clear()
     await Promise.all([this.loadPr(), this.loadDiff(true)])
+  }
+
+  /** After an answer with edits allowed: re-reads the PR quietly (new comments, reviews, title)
+   *  and, when the agent pushed, the diff too. */
+  private async afterAgentEdit(): Promise<void> {
+    if (this.disposed) return
+    const head = this.pr?.headRefOid
+    await this.reloadPr()
+    if (this.disposed || !this.pr?.headRefOid || this.pr.headRefOid === head) return
+    this.fileCache.clear()
+    await this.loadDiff(true)
   }
 
   /** Re-reads the PR after a change and redraws what depends on it. */

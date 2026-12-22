@@ -1,13 +1,14 @@
 // The agent chat beside a PR. Text streams in as `chat.delta` posts from the worker; a status
 // heartbeat fills any gap (and keeps the worker alive) while a reply runs. Context travels as
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
-import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatUpload } from '../protocol.ts'
+import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatMode, ChatUpload } from '../protocol.ts'
 import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
 import { copyText, errorText, request, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
+import { ChatModeStore, otherMode, type ModeStorage } from './chatMode.ts'
 import { renderMarkdown } from './markdown.ts'
 import { matchFiles, mentionAt } from './review.ts'
 import { formatBytes, openLightbox } from './images.ts'
@@ -53,6 +54,16 @@ export interface ChatHost {
   quickPrompts?: () => QuickPrompt[]
   emptyTitle?: () => string
   emptyBody?: () => string
+  /** An answer with edits allowed finished: the agent may have commented, pushed or edited, so
+   *  the view reloads quietly. */
+  onAgentEdited?: () => void
+}
+
+// One Read-only / Allow edits preference per frame, shared by its chats and synced with the others.
+let modeStore: ChatModeStore | null = null
+function chatModes(): ChatModeStore {
+  modeStore ??= new ChatModeStore(orca.storage as unknown as ModeStorage)
+  return modeStore
 }
 
 function quickPrompts(): QuickPrompt[] {
@@ -103,6 +114,7 @@ export class ChatView {
   private subs: { dispose(): void }[] = []
   private loaded = false
   private readonly bar = new AgentBar()
+  private readonly modeBtn: HTMLButtonElement
   private launchWho: HTMLElement | null = null
   private filePicker: HTMLInputElement
   /** Full images by thumbnail, so a thumbnail in a sent message opens large in this session. */
@@ -176,6 +188,12 @@ export class ChatView {
         ),
         this.filePicker,
         this.bar.el,
+        (this.modeBtn = h('button', {
+          class: 'mode-btn',
+          type: 'button',
+          onMouseDown: (e: Event) => e.preventDefault(),
+          onClick: () => this.toggleMode()
+        }) as HTMLButtonElement),
         h('span', { class: 'grow' }),
         this.sendSlot
       ),
@@ -183,6 +201,9 @@ export class ChatView {
     )
     this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, box))
     this.watchDrops()
+    this.paintMode()
+    const offMode = chatModes().onChange(() => this.paintMode())
+    this.subs.push({ dispose: offMode })
     this.bar.onChange = () => this.paintLaunchWho()
     this.bar.onPicked = () => this.focus()
     this.renderHead()
@@ -193,7 +214,9 @@ export class ChatView {
         if (p.key === this.key) this.onDelta(p.runId, p.seq, p.delta, p.activity)
       }),
       orca.plugin.on('chat.done', (p) => {
-        if (p.key === this.key) this.onDone(p.runId, p.message)
+        if (p.key !== this.key) return
+        this.onDone(p.runId, p.message)
+        if (p.mode === 'edit') this.host.onAgentEdited?.()
       }),
       orca.plugin.on('chat.error', (p) => {
         if (p.key === this.key) this.onError(p.runId, p.error, p.message)
@@ -203,6 +226,7 @@ export class ChatView {
 
   async init(): Promise<void> {
     void this.bar.init()
+    void chatModes().load()
     try {
       const history = await this.fetchHistory()
       this.messages = history.messages
@@ -244,6 +268,24 @@ export class ChatView {
 
   focus(): void {
     requestAnimationFrame(() => this.input.focus())
+  }
+
+  /** The Read-only / Allow edits toggle as the stored mode says. */
+  private paintMode(): void {
+    const mode: ChatMode = chatModes().mode
+    const edit = mode === 'edit'
+    this.modeBtn.className = `mode-btn${edit ? ' edit' : ''}`
+    this.modeBtn.title = edit ? t('mode.editTitle') : t('mode.readOnlyTitle')
+    this.modeBtn.setAttribute('aria-label', this.modeBtn.title)
+    this.modeBtn.setAttribute('aria-pressed', edit ? 'true' : 'false')
+    replace(this.modeBtn, icon(edit ? 'pencil' : 'lock', 13), h('span', { class: 'mode-t' }, edit ? t('mode.edit') : t('mode.readOnly')))
+  }
+
+  private toggleMode(): void {
+    const next = otherMode(chatModes().mode)
+    void chatModes().set(next)
+    toast(next === 'edit' ? t('mode.editOn') : t('mode.readOnlyOn'), 'info')
+    this.focus()
   }
 
   /** Adds a context chip (a file or lines); the next message carries it. */
@@ -471,7 +513,14 @@ export class ChatView {
   private byEl(by: AgentStamp | null | undefined, label?: string | null): HTMLElement | null {
     const text = label ?? by?.label
     if (!text) return null
-    return h('span', { class: 'msg-by', title: t('chat.answeredBy', { agent: text }) }, by ? agentGlyph(by.agent, 11) : null, text)
+    const edited = by?.mode === 'edit'
+    return h(
+      'span',
+      { class: 'msg-by', title: t('chat.answeredBy', { agent: text }) + (edited ? ` · ${t('mode.ranWithEdits')}` : '') },
+      by ? agentGlyph(by.agent, 11) : null,
+      text,
+      edited ? h('span', { class: 'msg-mode', 'aria-label': t('mode.ranWithEdits') }, icon('pencil', 10)) : null
+    )
   }
 
   private messageEl(m: ChatMessage): HTMLElement {
@@ -842,7 +891,8 @@ export class ChatView {
     this.renderFoot()
     this.renderHead()
     try {
-      const extra = { ...(attachments.length > 0 ? { attachments } : {}), ...(agent ? { agent } : {}) }
+      const mode = chatModes().mode
+      const extra = { ...(attachments.length > 0 ? { attachments } : {}), ...(agent ? { agent } : {}), ...(mode === 'edit' ? { mode } : {}) }
       const batch = this.host.batch
       const out = batch
         ? await request('batch.chatSend', { id: batch.id, prs: batch.prs(), text, ...extra }, { timeoutMs: 180_000 })

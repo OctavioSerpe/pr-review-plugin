@@ -3,7 +3,7 @@
 // with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentChoice, AgentId, ChatAttachment, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
+import type { AgentChoice, AgentId, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
 import { cutText, isUpload, uploadName, uploadWeight, UPLOAD_IMAGE_MAX, UPLOAD_IMAGE_TYPES, UPLOAD_MAX_FILES, UPLOAD_THUMB_MAX, UPLOAD_TOTAL_MAX } from './shared/attach.ts'
 import { parseDiff } from './shared/diff.ts'
 import { intlLocale, lang, resolveLang, setLang, t, workerLocale, type MessageKey } from './shared/i18n.ts'
@@ -26,7 +26,8 @@ import {
   type RepoRef
 } from './shared/keys.ts'
 import { isLookupSymbol } from './shared/symbols.ts'
-import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
+import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
+import { modeRules, type Checkout } from './worker/modes.ts'
 import { ChatManager } from './worker/chat.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
@@ -257,6 +258,11 @@ export function validChoice(value: unknown): AgentChoice | null {
     model: isModelId(v.model) ? v.model : null,
     effort: isEffort(v.effort) ? v.effort : null
   }
+}
+
+/** The chat mode a frame asked for: anything but `edit` is read-only. */
+export function validMode(value: unknown): ChatMode {
+  return isChatMode(value) ? value : 'read-only'
 }
 
 function oneLine(value: unknown, max: number): string | undefined {
@@ -618,16 +624,30 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
 
   /** A local checkout of one of the group's repos (in group order), for the chat to read code. */
-  const batchCwd = async (entries: BatchEntry[]): Promise<string | null> => {
+  const batchCwd = async (entries: BatchEntry[]): Promise<{ path: string; slug: string } | null> => {
     const tried = new Set<string>()
     for (const e of entries) {
       const ref = parseRepoSlug(e.slug)
       if (!ref || tried.has(e.slug.toLowerCase())) continue
       tried.add(e.slug.toLowerCase())
       const [ws] = await repos.workspacesFor(ref, e.pr?.headRefName).catch(() => [])
-      if (ws) return repos.pathOf(ws.workspaceId)
+      const path = ws ? await repos.pathOf(ws.workspaceId) : null
+      if (path) return { path, slug: e.slug }
     }
     return null
+  }
+
+  /** The checkout an agent with edits allowed runs in: its repo and current branch. */
+  const checkoutOf = async (cwd: string | null, slug: string): Promise<Checkout | null> => {
+    if (!cwd) return null
+    let branch: string | null = null
+    try {
+      const { stdout } = await deps.run(await git(), ['-C', cwd, 'branch', '--show-current'], { timeoutMs: 10_000 })
+      branch = stdout.trim() || null
+    } catch {
+      // Not a repository any more, or git is missing: the rules then say the branch is unknown.
+    }
+    return { slug, branch }
   }
 
   /** With no local workspace there is no tab to open: hand the PR to the panel, now if it is
@@ -1111,11 +1131,13 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const key = chatKey(slug, number)
       const choice = validChoice(input.agent)
       if (input.agent && !choice) fail('invalid_params', t('w.badAgent'))
+      const mode = validMode(input.mode)
+      const checkout = mode === 'edit' ? await checkoutOf(cwd, slug) : null
       const { runId, message, by } = await chat.send(
         key,
         text,
         attachments,
-        { slug, number, pr, files, fileTexts, cwd, fallbackCwd: tmpdir() },
+        { slug, number, pr, files, fileTexts, cwd, fallbackCwd: tmpdir(), mode, checkout },
         choice
       )
       return { runId, key, message, by }
@@ -1215,7 +1237,11 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const entries = await batchEntries(prs)
       const mentioned = new Set(attachments.filter((a) => a.kind === 'file').map((a) => a.path.toLowerCase()))
       const mentions = mentionContext(entries.filter((e) => mentioned.has(`${e.slug}#${e.number}`.toLowerCase())))
-      const cwd = await batchCwd(entries)
+      const local = await batchCwd(entries)
+      const cwd = local?.path ?? null
+      const mode = validMode(input.mode)
+      const checkout = mode === 'edit' && local ? await checkoutOf(local.path, local.slug) : null
+      const targets = entries.map((e) => ({ slug: e.slug, number: e.number, headRefName: e.pr?.headRefName ?? null, headRefOid: e.pr?.headRefOid ?? null }))
       const key = batchChatKey(id)
       const { runId, message, by } = await chat.send(
         key,
@@ -1228,7 +1254,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
           files: null,
           cwd,
           fallbackCwd: tmpdir(),
-          batch: { system: batchSystemPrompt(entries.length, Boolean(cwd)), context: batchContext(entries), contextId: batchContextId(entries), mentions }
+          mode,
+          checkout,
+          batch: { system: batchSystemPrompt(entries.length, Boolean(cwd), modeRules(mode, targets, checkout)), context: batchContext(entries), contextId: batchContextId(entries), mentions }
         },
         choice
       )

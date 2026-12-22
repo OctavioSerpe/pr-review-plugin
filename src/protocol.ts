@@ -280,11 +280,17 @@ export interface ChatHistory {
   contextHeadOid: string | null
   /** The agent `sessionId` belongs to (older chats: Claude). */
   agent?: AgentId | null
+  /** The mode `sessionId` was started in (older chats: read-only). */
+  mode?: ChatMode | null
   messages: ChatMessage[]
 }
 
 /** The agent CLIs the chat can run. */
 export type AgentId = 'claude' | 'codex' | 'agy' | 'devin'
+
+/** What the chat's agent may do: only read and answer (the default), or also edit files, run
+ *  commands, commit, push and write on GitHub when the user asks it to. */
+export type ChatMode = 'read-only' | 'edit'
 
 export interface AgentInfo {
   id: AgentId
@@ -321,6 +327,8 @@ export interface AgentStamp {
   effort: string | null
   /** e.g. `Claude · Opus (high)`. */
   label: string
+  /** Set when the answer ran with edits allowed. */
+  mode?: ChatMode
 }
 
 export interface ChatRunStatus {
@@ -501,7 +509,7 @@ declare module 'orca' {
     /** The group chat: every PR's context, and the full diff of PRs mentioned as `owner/repo#n`
      *  file attachments. Streams as `chat.delta` / `chat.done` like a PR chat. */
     'batch.chatSend': {
-      input: { id: string; prs: BatchPr[]; text: string; attachments?: ChatAttachment[]; agent?: AgentChoice }
+      input: { id: string; prs: BatchPr[]; text: string; attachments?: ChatAttachment[]; agent?: AgentChoice; mode?: ChatMode }
       output: { runId: string; key: string; message: ChatMessage; by: AgentStamp }
     }
     'batch.chatClear': { input: { id: string }; output: { ok: true } }
@@ -528,6 +536,8 @@ declare module 'orca' {
         attachments?: ChatAttachment[]
         selection?: CodeSelection
         agent?: AgentChoice
+        /** Absent: read-only. */
+        mode?: ChatMode
       }
       output: { runId: string; key: string; message: ChatMessage; by: AgentStamp }
     }
@@ -545,7 +555,8 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Coalesced streaming text (and the tool the agent is using), every ~150 ms. */
     'chat.delta': { runId: string; key: string; seq: number; delta: string; activity?: string }
-    'chat.done': { runId: string; key: string; message: ChatMessage; sessionId: string | null }
+    /** `mode: 'edit'`: the agent could change the PR (comments, commits), so views reload it. */
+    'chat.done': { runId: string; key: string; message: ChatMessage; sessionId: string | null; mode?: ChatMode }
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }
     /** A PR a command could not open in a tab (no local workspace): the panel shows it. */
     'pr.open': { repo: string; number: number }

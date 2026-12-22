@@ -5,11 +5,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  AGY_EDIT_SETTINGS,
   AGY_READONLY_SETTINGS,
   CLAUDE_MODELS,
   CLAUDE_PROBE_ARGS,
   CLAUDE_PROBE_INPUT,
   Catalogs,
+  isChatMode,
   claudeConfigDir,
   claudeLocalModels,
   mergeModels,
@@ -159,6 +161,46 @@ test('each agent gets its exact headless argv and stdin', () => {
   const devin = planTurn('devin', { ...base, model: 'swe-2', effort: 'high', resume: 'ignored' })
   assert.deepEqual(devin.args, ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal', '--model', 'swe-2'])
   assert.equal(devin.input, 'SYS\n\nQ', 'every devin turn carries the instructions')
+})
+
+test('read-only and edit modes give each agent its own guard: no write tools vs. edits and commands', () => {
+  const base = { prompt: 'Q', system: 'SYS', model: null, effort: null, resume: null }
+  const flags = (agent: AgentId, mode: 'read-only' | 'edit' | undefined, resume: string | null = null) =>
+    planTurn(agent, { ...base, resume, ...(mode ? { mode } : {}) }).args
+
+  // Claude: the write tools are denied; with edits, acceptEdits plus Bash, without a prompt.
+  for (const mode of [undefined, 'read-only'] as const) {
+    const args = flags('claude', mode)
+    assert.equal(args[args.indexOf('--disallowedTools') + 1], 'Edit,Write,NotebookEdit')
+    assert.ok(!args.includes('--permission-mode') && !args.includes('--allowedTools'))
+  }
+  const claudeEdit = flags('claude', 'edit', 's1')
+  assert.ok(!claudeEdit.includes('--disallowedTools'))
+  assert.deepEqual(claudeEdit.slice(claudeEdit.indexOf('--permission-mode'), claudeEdit.indexOf('--permission-mode') + 4), [
+    '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash,Edit,Write,NotebookEdit'
+  ])
+  assert.deepEqual(claudeEdit.slice(-2), ['--resume', 's1'])
+
+  // Codex: read-only sandbox vs. full access (workspace-write keeps .git read-only: no commits).
+  assert.deepEqual(flags('codex', 'read-only').slice(0, 4), ['exec', '--json', '-s', 'read-only'])
+  assert.deepEqual(flags('codex', 'edit').slice(0, 4), ['exec', '--json', '-s', 'danger-full-access'])
+  assert.ok(flags('codex', 'edit', 't1').includes('sandbox_mode="danger-full-access"'), 'a resumed thread gets it through -c')
+  assert.ok(flags('codex', 'read-only', 't1').includes('sandbox_mode="read-only"'))
+
+  // Antigravity: deny write_file vs. allow write_file and run_command.
+  const agyRead = flags('agy', 'read-only')
+  const agyEdit = flags('agy', 'edit')
+  assert.equal(agyRead[agyRead.indexOf('--settings') + 1], AGY_READONLY_SETTINGS)
+  assert.equal(agyEdit[agyEdit.indexOf('--settings') + 1], AGY_EDIT_SETTINGS)
+  assert.deepEqual(JSON.parse(AGY_EDIT_SETTINGS), { permissions: { allow: ['write_file(*)', 'run_command(*)'] } })
+  assert.deepEqual(agyEdit.slice(-2), ['-p', ''])
+
+  // Devin: "normal" only auto-approves reads; "dangerous" approves edits and commands headless.
+  assert.deepEqual(flags('devin', 'read-only'), ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal'])
+  assert.deepEqual(flags('devin', 'edit'), ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'dangerous'])
+
+  assert.ok(isChatMode('edit') && isChatMode('read-only'))
+  assert.ok(!isChatMode('write') && !isChatMode(null))
 })
 
 function feed(parser: { push(c: string): StreamEvent[]; end(): StreamEvent[] }, lines: string[]): StreamEvent[] {

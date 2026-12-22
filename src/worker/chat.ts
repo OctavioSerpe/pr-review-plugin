@@ -11,11 +11,13 @@ import type {
   ChatAttachment,
   ChatHistory,
   ChatMessage,
+  ChatMode,
   ChatRunStatus,
   DiffFileWire,
   PrDetail
 } from '../protocol.ts'
-import { AGENTS, agentStampLabel, isAgentId, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
+import { AGENTS, agentStampLabel, isAgentId, isChatMode, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
+import { modeRules, READ_ONLY_RULES, type Checkout } from './modes.ts'
 import type { Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
 import { buildBatchPrompt } from './batch.ts'
@@ -63,13 +65,15 @@ export function languageOf(path: string): string {
   return map[ext] ?? ''
 }
 
-export function systemPrompt(slug: string, number: number, hasCheckout: boolean): string {
+/** `rules`: what the chat's mode allows (see modes.ts); read-only unless given. */
+export function systemPrompt(slug: string, number: number, hasCheckout: boolean, rules: string = READ_ONLY_RULES): string {
   return [
     `You are a code-review assistant embedded in Orca's PR Review plugin, helping the user review GitHub pull request ${slug}#${number}.`,
     'The PR context (description, changed files and diff) is included in the conversation.',
     hasCheckout
-      ? 'Your working directory is a local checkout of this repository: you may read files there to answer, but never modify files and never run commands that change anything.'
+      ? 'Your working directory is a local checkout of this repository: read files there to answer.'
       : 'Your working directory is not a checkout of this repository: answer from the PR context.',
+    rules,
     'Answer in the same language the user writes in, concisely, using GitHub-flavored Markdown.',
     'When you suggest review comments, write them so they can be pasted directly into GitHub.'
   ].join(' ')
@@ -277,6 +281,10 @@ export interface ChatContext {
   /** Local checkout to run in, or null. */
   cwd: string | null
   fallbackCwd: string
+  /** What the agent may do (absent: read-only). */
+  mode?: ChatMode
+  /** The checkout's repository and branch, for the edit rules (null: none or unknown). */
+  checkout?: Checkout | null
   /** A group of PRs (the Batch Hub) instead of one: its own prompt and context. */
   batch?: {
     system: string
@@ -338,6 +346,7 @@ function sanitizeHistory(value: unknown): ChatHistory {
     sessionId: typeof v.sessionId === 'string' ? v.sessionId : null,
     contextHeadOid: typeof v.contextHeadOid === 'string' ? v.contextHeadOid : null,
     agent: isAgentId(v.agent) ? v.agent : null,
+    mode: isChatMode(v.mode) ? v.mode : null,
     messages: Array.isArray(v.messages) ? v.messages.filter((m) => m && typeof m.text === 'string') : []
   }
 }
@@ -466,6 +475,7 @@ export class ChatManager {
       throw Object.assign(new Error(t('w.chatBusy')), { code: 'conflict' })
     }
     const agent: AgentId = choice?.agent ?? 'claude'
+    const mode: ChatMode = context.mode === 'edit' ? 'edit' : 'read-only'
     const spec = AGENTS[agent]
     const bin = await this.deps.resolve(agent)
     const picked = choice?.model ?? (agent === 'claude' ? await this.deps.model().catch(() => null) : null)
@@ -476,7 +486,8 @@ export class ChatManager {
       agent,
       model: picked,
       effort: chosen.applied,
-      label: agentStampLabel(agent, entry?.label ?? (picked ? prettyModel(picked) : null), chosen.applied)
+      label: agentStampLabel(agent, entry?.label ?? (picked ? prettyModel(picked) : null), chosen.applied),
+      ...(mode === 'edit' ? { mode } : {})
     }
 
     // Pasted, dropped or picked files: images are saved for the CLI to open, text goes in the prompt.
@@ -500,12 +511,14 @@ export class ChatManager {
 
     const history = await this.history(key)
     const earlier = history.messages.slice()
-    // Another agent's session means nothing to this one: start fresh and hand it the chat so far.
-    if ((history.agent ?? 'claude') !== agent) {
+    // Another agent's session means nothing to this one, and a session keeps the rules (and
+    // sandbox) it started with: on either change start fresh and hand it the chat so far.
+    if ((history.agent ?? 'claude') !== agent || (history.mode ?? 'read-only') !== mode) {
       history.sessionId = null
       history.contextHeadOid = null
     }
     history.agent = agent
+    history.mode = mode
     if (!spec.resumable) history.sessionId = null
     const message: ChatMessage = {
       id: randomUUID(),
@@ -542,7 +555,14 @@ export class ChatManager {
 
     const batch = context.batch
     const headOid = batch ? batch.contextId : (context.pr?.headRefOid ?? null)
-    const system = batch ? batch.system : systemPrompt(context.slug, context.number, Boolean(context.cwd))
+    const system = batch
+      ? batch.system
+      : systemPrompt(
+          context.slug,
+          context.number,
+          Boolean(context.cwd),
+          modeRules(mode, [{ slug: context.slug, number: context.number, headRefName: context.pr?.headRefName ?? null, headRefOid: context.pr?.headRefOid ?? null }], context.checkout ?? null)
+        )
     const attempt = (opts: { resume: string | null; partial: boolean; retries: number }) => {
       const includeContext = !opts.resume || (headOid !== null && history.contextHeadOid !== headOid)
       const prompt = batch
@@ -574,7 +594,8 @@ export class ChatManager {
         effort: chosen.effort,
         resume: opts.resume,
         partial: opts.partial,
-        images: saved
+        images: saved,
+        mode
       })
       const parser = plan.parser()
       let child: StreamingChild
@@ -710,7 +731,8 @@ export class ChatManager {
         runId: run.runId,
         key: run.key,
         message,
-        sessionId: history.sessionId
+        sessionId: history.sessionId,
+        ...(run.by.mode === 'edit' ? { mode: 'edit' as const } : {})
       })
     }
     // Keep the finished run a while so a late `chat.status` still finds its text.

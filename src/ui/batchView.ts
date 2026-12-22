@@ -127,7 +127,9 @@ export class BatchView {
       close: () => this.toggleChat(false),
       quickPrompts: batchQuickPrompts,
       emptyTitle: () => t('batch.chatEmptyTitle'),
-      emptyBody: () => tn(this.prs.length, 'batch.chatEmptyBodyOne', 'batch.chatEmptyBody')
+      emptyBody: () => tn(this.prs.length, 'batch.chatEmptyBodyOne', 'batch.chatEmptyBody'),
+      // The agent may have commented on or pushed to any PR of the group: reload the rows.
+      onAgentEdited: () => void this.refreshAll()
     })
     this.chatPane.append(this.chat.el)
     this.wireResizer()

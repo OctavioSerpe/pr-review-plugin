@@ -19,10 +19,21 @@
 //            session id in print mode, so every turn carries the conversation; models:
 //            `devin models list --format json`, effort lives in the model id; attached images:
 //            their paths in the prompt, which it opens on its own)
+//
+// "Allow edits" (chat mode `edit`) swaps each read-only guard for the CLI's own way to edit files
+// and run commands (gh, git, tests) without an approval prompt nobody could answer, each checked
+// with a real edit + `git commit` + `gh --version` turn:
+//   claude  --permission-mode acceptEdits --allowedTools Bash,Edit,Write,NotebookEdit
+//   codex   -s danger-full-access (resume: -c sandbox_mode="danger-full-access"); workspace-write
+//           keeps .git read-only, so `git commit` fails there
+//   agy     --settings {"permissions":{"allow":["write_file(*)","run_command(*)"]}}
+//   devin   --permission-mode dangerous (accept-edits still rejects shell commands headless)
+// Claude keeps a session's system prompt on --resume, so a mode change starts a new session
+// (with the chat so far), like an agent change does.
 import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { AgentId, AgentInfo, AgentModel } from '../protocol.ts'
+import type { AgentId, AgentInfo, AgentModel, ChatMode } from '../protocol.ts'
 import type { Runner } from './exec.ts'
 import { createAgyParser, createCodexParser, createStreamParser, createTextParser, type StreamParser } from './streams.ts'
 
@@ -53,6 +64,12 @@ export const AGENTS: Record<AgentId, AgentSpec> = {
 
 export function isAgentId(value: unknown): value is AgentId {
   return typeof value === 'string' && (AGENT_IDS as readonly string[]).includes(value)
+}
+
+export const CHAT_MODES: readonly ChatMode[] = ['read-only', 'edit']
+
+export function isChatMode(value: unknown): value is ChatMode {
+  return typeof value === 'string' && (CHAT_MODES as readonly string[]).includes(value)
 }
 
 export function isEffort(value: unknown): value is string {
@@ -344,6 +361,8 @@ export function prettyModel(id: string): string {
 // one headless turn
 
 export const AGY_READONLY_SETTINGS = JSON.stringify({ permissions: { deny: ['write_file(*)'] } })
+export const AGY_EDIT_SETTINGS = JSON.stringify({ permissions: { allow: ['write_file(*)', 'run_command(*)'] } })
+const CLAUDE_EDIT_TOOLS = 'Bash,Edit,Write,NotebookEdit'
 
 export interface TurnPlan {
   args: string[]
@@ -365,25 +384,31 @@ export function planTurn(
     partial?: boolean
     /** Attached images: their absolute paths and the folder that holds them. */
     images?: { dir: string; paths: string[] } | null
+    /** Absent: read-only. */
+    mode?: ChatMode
   }
 ): TurnPlan {
   const images = o.images && o.images.paths.length > 0 ? o.images : null
+  const edit = o.mode === 'edit'
   const first = o.resume ? o.prompt : `${o.system}\n\n${o.prompt}`
   switch (agent) {
     case 'claude': {
       const args = ['-p', '--output-format', 'stream-json', '--verbose']
       if (o.partial !== false) args.push('--include-partial-messages')
       if (images) args.push('--add-dir', images.dir)
-      args.push('--append-system-prompt', o.system, '--disallowedTools', 'Edit,Write,NotebookEdit')
+      args.push('--append-system-prompt', o.system)
+      if (edit) args.push('--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_EDIT_TOOLS)
+      else args.push('--disallowedTools', 'Edit,Write,NotebookEdit')
       if (o.model) args.push('--model', o.model)
       if (o.effort) args.push('--effort', o.effort)
       if (o.resume) args.push('--resume', o.resume)
       return { args, input: o.prompt, parser: createStreamParser }
     }
     case 'codex': {
+      const sandbox = edit ? 'danger-full-access' : 'read-only'
       const args = o.resume
-        ? ['exec', 'resume', o.resume, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"']
-        : ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check']
+        ? ['exec', 'resume', o.resume, '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`]
+        : ['exec', '--json', '-s', sandbox, '--skip-git-repo-check']
       // `--image=<path>`: the flag takes several values, so the `=` form keeps it off the next argument.
       for (const path of images?.paths ?? []) args.push(`--image=${path}`)
       if (o.model) args.push('-m', o.model)
@@ -397,12 +422,12 @@ export function planTurn(
       if (o.effort) args.push('--effort', o.effort)
       if (o.resume) args.push('--conversation', o.resume)
       if (images) args.push('--add-dir', images.dir)
-      args.push('--settings', AGY_READONLY_SETTINGS, '-p', '')
+      args.push('--settings', edit ? AGY_EDIT_SETTINGS : AGY_READONLY_SETTINGS, '-p', '')
       const line = JSON.stringify({ event: 'user', message: { role: 'user', content: first } })
       return { args, input: `${line}\n`, parser: createAgyParser }
     }
     case 'devin': {
-      const args = ['-p', '--respect-workspace-trust', 'false', '--permission-mode', 'normal']
+      const args = ['-p', '--respect-workspace-trust', 'false', '--permission-mode', edit ? 'dangerous' : 'normal']
       if (o.model) args.push('--model', o.model)
       return { args, input: `${o.system}\n\n${o.prompt}`, parser: createTextParser }
     }
