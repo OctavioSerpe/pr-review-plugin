@@ -16,7 +16,11 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
-- **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve.
+- **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve. **Edit or delete your own comments** in place, and switch a PR between **Draft and Ready for review**.
+- **Failed CI logs + "Ask agent why it failed":** click a failed check to read the relevant part of its log, then hand it to the agent in one click.
+- **Expand context lines in the diff:** `↑` / `↓` / `↕ Expand N lines` above, between and below hunks, Linear-style.
+- **Live agent steps:** watch what the agent reads, searches, runs and edits while it answers.
+- **Custom review instructions:** one setting adds your house rules to every PR and Batch Hub chat.
 - **Squash, merge or rebase** with an editable commit message.
 - **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context, and pasted or dropped images and files.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
@@ -58,6 +62,8 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - Type `@` to attach a PR file, or use "Ask agent" on a file or a selected line range to send it as context.
 - **Attach images and local files:** paste a screenshot with `Cmd+V`, drag images or files onto the chat, or click the paperclip next to `@`. Images show as thumbnails (click one to see it large) and text files (code, logs, Markdown, JSON…) as chips; each has a `×`. Sent messages keep the thumbnails. Big images shrink to fit (about 450 KB each, 6 attachments per message), and a long log keeps its start and its end. This works in a PR chat and in the Batch Hub chat.
 - Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
+- **Live tool steps.** While the agent answers, a compact list above its reply shows each step as it happens: `Reading limiter.ts`, `Searching “refill(”`, `Running npm test`, `Editing limiter.test.ts`. The header shows the step count and the latest step; click it to fold the list. Finished answers keep the last 30 steps, folded, so you can check later what the agent looked at.
+- **Custom review instructions.** Write your house rules once in the **Custom review instructions** setting (for example "always check auth, migrations and missing edge-case tests" or "answer in Spanish"). They are added to every PR and Batch Hub chat, for every agent.
 - `Cmd+J` opens the chat and `Cmd+.` opens the picker. "Launch agent in workspace" starts a full agent session when you want code changed.
 
 ## Quick Actions: Open Any PR in a Second
@@ -76,7 +82,8 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 ## Linear-Style Split & Unified Diffs
 
-- Split or unified view, a file tree with file-type icons, and hunks you can expand.
+- Split or unified view, and a file tree with file-type icons.
+- **Expand context lines, Linear-style.** Between hunks, a bar reads `↓ Expand 20 lines` and `↑ Expand 20 lines`; when 25 lines or fewer are hidden it becomes one `↕ Expand N lines`. A `↑` bar sits above the first hunk and a `↓` bar below the last one. The lines come from the PR's head commit, highlighted, with the right line numbers on both sides, in split and unified view. You can select them, use Ask agent and `Cmd`+Click names in them. GitHub accepts review comments only on lines inside the diff, so the expanded lines have no `+` button.
 - Offline syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
 - **Image diff previews:** changed `.png`, `.jpg`, `.webp`, `.gif`, `.svg`, `.avif` and `.ico` files show Before and After pictures (or only New or Deleted) on a checkerboard, with their size. Click one to enlarge it.
 - A "Reviewed" checkbox per file and a progress bar that are saved between sessions.
@@ -101,6 +108,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - Add comments to a pending review and submit it as Comment, Approve or Request changes, or post one right away.
 - "Suggest change" inserts a GitHub `suggestion` block. Suggestions render as mini-diffs.
 - Reply to and resolve threads in place.
+- **Edit or delete your own comments.** Hover one of your comments (on Overview or in a diff thread) for ✎ and 🗑. ✎ opens an editor in place: `Cmd+Enter` (`Ctrl+Enter`) saves and `Esc` cancels. 🗑 asks "Delete this comment?" inline, with no pop-up, and the comment disappears as soon as GitHub confirms. Comments by other people have no buttons, and the plugin checks the author again before every edit.
 
 ## Squash, Merge & Rebase Right Inside Orca
 
@@ -111,6 +119,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - Optionally delete the branch after merging.
 - Merges pass `--match-head-commit`, so a push that lands while you review stops the merge.
 - Copy the PR's GitHub URL, or open it on GitHub, from the header.
+- **Draft ↔ Ready for review.** On an open PR, the side rail's Status shows **Ready for review** for a draft and **Convert to draft** otherwise (`gh pr ready`, `gh pr ready --undo`).
 
 ## Two-Column PR Overview & Commit Explorer
 
@@ -127,6 +136,12 @@ Copy a message with several PR links, for example a Slack thread asking for revi
   - `Conflicts` (red) when the PR conflicts with its base branch, and `💬 3` for review conversations not resolved yet.
   - The tooltip lists every reviewer and what they said. A review that was asked for again no longer counts. When the repository requires no review, GitHub leaves its review decision empty; the badges then follow the reviews themselves.
 - Changed files grouped as implementation, tests and docs.
+
+## Failed CI Logs & "Ask Agent Why It Failed"
+
+- The **Checks** badge in the PR header opens a list of every check; the Overview's Checks section shows the same list.
+- **Click a failed check** to open its log below it, in a clean monospace viewer you can copy or fold again. For GitHub Actions the log comes from `gh run view --log-failed` for that job: colours and timestamps are removed, each step gets a header, and a long log is cut to the part around the first error plus the end (about 250 lines). For other CI apps it shows the check run's title, summary, details and annotations, else a link to the CI page.
+- **Ask agent why it failed** opens the agent chat with the log attached as a chip and asks the agent to explain the failure, find the cause in the PR and propose a fix.
 
 ## Native Dark, Light & Auto Theme
 
@@ -145,6 +160,7 @@ PR Review's settings are in Orca's plugin settings.
 | **When opening multiple PRs** (`multiPrBehavior`) | **Open Batch Hub (recommended)** (default), Open all as separate tabs | What several links at once do: open a Batch Hub, or a tab per PR (at most 10). |
 | **Path to gh** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
 | **Chat model** | a model alias | The Claude model when the picker is on Default. |
+| **Custom review instructions** (`reviewInstructions`) | text, up to 4,000 characters (empty by default) | Extra instructions added to every PR and Batch Hub agent chat, for every agent: for example always check auth, migrations, edge cases, or the reply language. |
 | **Agent for "Launch agent in workspace"** | Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot | The agent Orca starts when you want code changed. |
 
 ## Requirements

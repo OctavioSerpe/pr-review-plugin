@@ -580,6 +580,22 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .check-list { display: flex; flex-direction: column; }
 .check-item { display: flex; align-items: center; gap: 8px; padding: 3px 2px; font-size: 12px; min-width: 0; }
 .check-item .name { flex: 1; min-width: 0; }
+.check-item.failed { cursor: pointer; border-radius: 6px; padding: 3px 4px; margin: 0 -2px; }
+.check-item.failed:hover, .check-item.failed.open { background: var(--surface-2); }
+.check-item.failed:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.check-log-ic { display: inline-flex; color: var(--muted-fg); }
+.check-item.failed:hover .check-log-ic { color: var(--fg); }
+.check-entry { display: flex; flex-direction: column; }
+.check-log { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: hidden; }
+.check-log-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--surface); min-width: 0; }
+.check-log-body { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; font-size: 11px; line-height: 1.5; white-space: pre; tab-size: 4; color: var(--fg); }
+.check-log-note { display: flex; align-items: center; gap: 6px; padding: 8px 10px; font-size: 12px; }
+.checks-pop { width: min(520px, calc(100vw - 24px)); max-height: min(70vh, 560px); overflow: auto; }
+.checks-pop h4 { display: flex; align-items: center; gap: 6px; }
+.checks-anchor .badge { font: inherit; font-size: 11.5px; }
+/* Ready for review / Convert to draft under the Status badges. */
+.rail-row.rail-draft { padding-top: 2px; padding-bottom: 4px; }
+.rail-draft .draft-btn { gap: 5px; }
 .rail-files { padding: 0 0 4px 18px; }
 .rail-file { display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 6px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; font-size: 12px; text-align: left; color: var(--fg); min-width: 0; }
 .rail-file:hover { background: var(--surface-2); }
@@ -683,6 +699,12 @@ table.diff tr.gap:first-child td { border-top: 0; }
 .gap-count { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: var(--muted-fg); font-size: 11.5px; white-space: nowrap; padding: 0; }
 button.gap-count { cursor: pointer; }
 button.gap-count:hover { color: var(--fg); }
+/* Linear-style expand bars: ↑ / ↓ Expand 20 lines, or ↕ Expand N lines for a small gap. */
+.gap-bars { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.gap-expand { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted-fg); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.gap-expand:hover:not(:disabled) { color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); border-color: color-mix(in srgb, var(--primary) 25%, transparent); }
+.gap-expand:disabled { opacity: .6; cursor: default; }
+table.diff tr.revealed td.code, table.diff tr.revealed td.num { background: color-mix(in srgb, var(--hunk-bg) 35%, transparent); }
 .gap-actions { opacity: 0; transition: opacity .12s; }
 tr.gap:hover .gap-actions { opacity: 1; }
 table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-family: var(--sans); font-size: 13px; line-height: 1.5; white-space: normal; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -722,6 +744,13 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .comment-main { flex: 1; min-width: 0; }
 .comment-meta { font-size: 12px; color: var(--muted-fg); margin-bottom: 3px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .comment-meta b { color: var(--fg); font-weight: 560; }
+/* Edit and Delete on your own comments: quiet until the comment is hovered. */
+.comment-own { display: inline-flex; align-items: center; gap: 4px; }
+.comment-own .icon-btn { opacity: 0; transition: opacity .12s; }
+.comment:hover .comment-own .icon-btn, .comment-own .icon-btn:focus-visible, .comment-own .btn { opacity: 1; }
+.icon-btn.danger-hover:hover { color: var(--red); }
+.comment-edit { margin-top: 4px; }
+.comment-edit .textarea { min-height: 64px; }
 .reply-box { padding: 8px 12px; border-top: 1px solid var(--line); }
 .reply-fake { width: 100%; text-align: left; height: 30px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); color: var(--muted-fg); padding: 0 9px; cursor: text; }
 .pending { border: 1px dashed color-mix(in srgb, var(--sel-bar) 55%, var(--line-strong)); border-radius: 9px; background: var(--pending-bg); padding: 8px 10px; }
@@ -888,6 +917,19 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .msg.user { align-items: flex-end; }
 .msg.user .bubble { background: var(--surface-3); border-radius: 12px 12px 4px 12px; padding: 7px 11px; max-width: 92%; white-space: pre-wrap; word-break: break-word; }
 .msg.assistant .bubble { width: 100%; }
+/* What the agent did (tools), live while it works and folded on each answer. */
+.steps { align-self: stretch; margin: 0 0 6px; font-size: 11.5px; color: var(--muted-fg); }
+.steps-sum { display: flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; padding: 3px 6px; border-radius: 6px; min-width: 0; user-select: none; }
+.steps-sum::-webkit-details-marker { display: none; }
+.steps-sum:hover { background: var(--surface-2); color: var(--fg); }
+.steps-chev { transition: transform .12s; flex: none; }
+.steps[open] .steps-chev { transform: rotate(90deg); }
+.steps-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.steps[open] .steps-last { display: none; }
+.steps-list { margin: 2px 0 0; padding: 4px 8px 4px 30px; max-height: 180px; overflow: auto; border-left: 2px solid var(--line); margin-left: 11px; display: flex; flex-direction: column; gap: 1px; }
+.steps-list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11px; }
+.steps-list li.now { color: var(--fg); }
+.steps-list li.steps-more { list-style: none; font-family: inherit; font-style: italic; margin-left: -14px; }
 .msg-ctx { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 92%; }
 .msg-actions { display: flex; gap: 6px; align-items: center; opacity: .8; transition: opacity .12s; min-width: 0; }
 .msg:hover .msg-actions { opacity: 1; }

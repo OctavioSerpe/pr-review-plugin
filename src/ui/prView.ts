@@ -7,8 +7,11 @@ import type {
   ChatAttachment,
   ChecksSummary,
   DiffFileWire,
+  CheckItem,
+  CheckLog,
   ImagePayload,
   InlineCommentInput,
+  IssueComment,
   MergeMethod,
   PendingComment,
   PrCommit,
@@ -20,6 +23,8 @@ import type {
   ThreadComment
 } from '../protocol.ts'
 import { prStatus, whoShort } from '../shared/approvals.ts'
+import { ownsComment, type CommentKind } from '../shared/comments.ts'
+import { askWhyPrompt, checkKey, checkLogAttachment, logSourceLabel } from './checkLog.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
@@ -58,7 +63,14 @@ export interface PrViewOptions {
 }
 
 type Tab = 'overview' | 'diff'
-type Pop = 'merge-menu' | 'merge' | 'review' | 'commits' | 'options' | null
+type Pop = 'merge-menu' | 'merge' | 'review' | 'commits' | 'options' | 'checks' | null
+
+/** A failed check's log as the viewer shows it. */
+interface LogState {
+  loading: boolean
+  log?: CheckLog
+  error?: string
+}
 
 interface ViewPrefs {
   diffMode: 'unified' | 'split'
@@ -205,6 +217,11 @@ export class PrView {
   private viewed: Record<string, boolean> = {}
   private collapsed = new Set<string>()
   private expanded = new Set<string>()
+  /** Ready for review / Convert to draft is running. */
+  private draftBusy = false
+  /** Failed checks' logs (by checkKey), and the one open in the check lists. */
+  private logs = new Map<string, LogState>()
+  private openLog: string | null = null
   private treeFolded = new Set<string>()
   private openCommits = new Set<string>()
   private openGroups = new Set<string>()
@@ -1060,6 +1077,7 @@ export class PrView {
       this.nav,
       h('div', { class: 'pill-tabs', role: 'tablist' }, pill('overview', 'Overview', null), pill('diff', 'Diff', files || null)),
       h('span', { class: 'grow' }),
+      pr && pr.checks.state !== 'none' ? this.checksControl(pr) : null,
       pr ? this.mergeControl(pr) : null,
       this.reviewControl(),
       h(
@@ -1203,6 +1221,24 @@ export class PrView {
     return pop
   }
 
+  /** The header's checks badge; a click lists every check, failed ones with their log. */
+  private checksControl(pr: PrDetail): HTMLElement {
+    const open = this.pop === 'checks'
+    return h(
+      'div',
+      { class: 'pop-anchor checks-anchor', 'data-pop': '' },
+      checksBadge(pr.checks, () => this.setPop(open ? null : 'checks')),
+      open
+        ? h(
+            'div',
+            { class: 'pop checks-pop' },
+            h('h4', null, t('checks.title'), h('span', { class: 'count' }, pr.checks.total)),
+            pr.checks.items ? this.checkList(pr.checks) : h('div', { class: 'muted small' }, t('common.loading'))
+          )
+        : null
+    )
+  }
+
   private reviewControl(): HTMLElement {
     const pr = this.pr
     return h(
@@ -1319,8 +1355,19 @@ export class PrView {
 
   // ------------------------------------------------------------------ overview
 
-  private commentEl(c: { author: string; body: string; createdAt: string; url?: string }, extra?: Child, ctx?: CommentContext): HTMLElement {
-    return h(
+  private commentEl(
+    c: { author: string; body: string; createdAt: string; url?: string },
+    extra?: Child,
+    ctx?: CommentContext,
+    manage?: { kind: CommentKind; id: number; onDeleted: () => void }
+  ): HTMLElement {
+    const bodyEl = () =>
+      c.body.trim()
+        ? h('div', { class: 'md comment-body', html: renderMarkdown(c.body, { suggestionBase: ctx?.base ?? null, path: ctx?.path }) })
+        : h('div', { class: 'muted small comment-body' }, t('pr.noText'))
+    let body: HTMLElement = bodyEl()
+    const actions = h('span', { class: 'comment-own' })
+    const el = h(
       'div',
       { class: 'comment' },
       avatar(c.author, 20),
@@ -1334,13 +1381,183 @@ export class PrView {
           extra ?? null,
           h('span', { class: 'muted', title: fullTime(c.createdAt) }, relTime(c.createdAt)),
           h('span', { class: 'grow' }),
+          manage ? actions : null,
           c.url ? h('button', { class: 'icon-btn xs', title: t('common.viewOnGitHub'), 'aria-label': t('common.viewOnGitHub'), onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
         ),
-        c.body.trim()
-          ? h('div', { class: 'md', html: renderMarkdown(c.body, { suggestionBase: ctx?.base ?? null, path: ctx?.path }) })
-          : h('div', { class: 'muted small' }, t('pr.noText'))
+        body
       )
     )
+    if (!manage) return el
+    const swap = (next: HTMLElement) => {
+      body.replaceWith(next)
+      body = next
+    }
+    const idle = () =>
+      replace(
+        actions,
+        h('button', { class: 'icon-btn xs', title: t('cm.edit'), 'aria-label': t('cm.edit'), onClick: () => startEdit() }, icon('pencil', 11)),
+        h('button', { class: 'icon-btn xs danger-hover', title: t('cm.delete'), 'aria-label': t('cm.delete'), onClick: () => askDelete() }, icon('trash', 11))
+      )
+    const startEdit = () => {
+      actions.replaceChildren()
+      const ta = h('textarea', { class: 'textarea', rows: 3, value: c.body, 'aria-label': t('cm.edit') }) as HTMLTextAreaElement
+      autosize(ta, 400)
+      const cancel = () => {
+        swap(bodyEl())
+        idle()
+      }
+      const saveBtn = h(
+        'button',
+        {
+          class: 'btn btn-primary btn-sm',
+          onClick: async () => {
+            const text = ta.value
+            if (!text.trim() || saveBtn.disabled) return
+            saveBtn.disabled = true
+            try {
+              const out = await request('pr.editComment', { repo: this.opts.repo, number: this.opts.number, kind: manage.kind, id: manage.id, body: text })
+              c.body = out.body
+              toast(t('cm.saved'), 'success', undefined, 1500)
+              cancel()
+            } catch (error) {
+              saveBtn.disabled = false
+              toast(t('cm.editFailed', { error: errorText(error) }), 'error')
+            }
+          }
+        },
+        t('common.save'),
+        submitHint()
+      ) as HTMLButtonElement
+      ta.addEventListener('input', () => (saveBtn.disabled = !ta.value.trim()))
+      ta.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (isSubmitKey(e)) {
+          e.preventDefault()
+          saveBtn.click()
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          cancel()
+        }
+      })
+      swap(
+        h(
+          'div',
+          { class: 'comment-edit composer' },
+          ta,
+          h(
+            'div',
+            { class: 'composer-foot' },
+            h('span', { class: 'xs muted grow' }, submitKbd(), t('cm.saves'), h('span', { class: 'kbd' }, 'Esc'), t('dv.cancels')),
+            h('button', { class: 'btn btn-sm btn-ghost', onClick: cancel }, t('common.cancel')),
+            saveBtn
+          )
+        )
+      )
+      requestAnimationFrame(() => {
+        ta.focus()
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      })
+    }
+    // A compact inline confirmation instead of a blocking dialog.
+    const askDelete = () => {
+      const yes = h(
+        'button',
+        {
+          class: 'btn btn-xs btn-danger',
+          onClick: async () => {
+            yes.disabled = true
+            try {
+              await request('pr.deleteComment', { repo: this.opts.repo, number: this.opts.number, kind: manage.kind, id: manage.id })
+              el.remove()
+              manage.onDeleted()
+              toast(t('cm.deleted'), 'success', undefined, 1500)
+            } catch (error) {
+              yes.disabled = false
+              toast(t('cm.deleteFailed', { error: errorText(error) }), 'error')
+            }
+          }
+        },
+        t('cm.delete')
+      ) as HTMLButtonElement
+      replace(actions, h('span', { class: 'xs c-red' }, t('cm.deleteConfirm')), yes, h('button', { class: 'btn btn-xs btn-ghost', onClick: () => idle() }, t('common.cancel')))
+      requestAnimationFrame(() => yes.focus())
+    }
+    idle()
+    return el
+  }
+
+  /** Ready for review (a draft) or Convert to draft (an open PR), from the Status rail. */
+  private draftAction(pr: PrDetail): HTMLElement {
+    const busy = this.draftBusy
+    const btn = pr.isDraft
+      ? h(
+          'button',
+          { class: 'btn btn-sm btn-primary draft-btn', disabled: busy, title: t('pr.readyTitle'), onClick: () => void this.setDraft(false) },
+          busy ? h('span', { class: 'spinner sm' }) : icon('eye', 12),
+          t('pr.readyForReview')
+        )
+      : h(
+          'button',
+          { class: 'btn btn-xs btn-ghost draft-btn', disabled: busy, title: t('pr.toDraftTitle'), onClick: () => void this.setDraft(true) },
+          busy ? h('span', { class: 'spinner sm' }) : icon('pencil', 11),
+          t('pr.convertToDraft')
+        )
+    return h('div', { class: 'rail-row rail-draft' }, btn)
+  }
+
+  private async setDraft(draft: boolean): Promise<void> {
+    if (this.draftBusy) return
+    this.draftBusy = true
+    this.renderMain()
+    try {
+      const out = await request('pr.setDraft', { repo: this.opts.repo, number: this.opts.number, draft }, { timeoutMs: 90_000 })
+      if (this.disposed) return
+      if (out.pr) this.pr = out.pr
+      else if (this.pr) this.pr.isDraft = draft
+      toast(t(draft ? 'pr.nowDraft' : 'pr.nowReady'), 'success')
+    } catch (error) {
+      toast(t('pr.draftFailed', { error: errorText(error) }), 'error')
+    } finally {
+      this.draftBusy = false
+      if (!this.disposed) {
+        this.renderTop()
+        this.renderMain()
+      }
+    }
+  }
+
+  /** Edit and Delete for the viewer's own comment of the conversation. */
+  private manageIssueComment(c: IssueComment): { kind: CommentKind; id: number; onDeleted: () => void } | undefined {
+    const pr = this.pr
+    if (!pr || !c.databaseId || !ownsComment(c.author, pr.viewer)) return undefined
+    return {
+      kind: 'issue',
+      id: c.databaseId,
+      onDeleted: () => {
+        pr.comments = pr.comments.filter((x) => x !== c)
+        void this.reloadPr()
+      }
+    }
+  }
+
+  /** Edit and Delete for the viewer's own comment in a review thread. */
+  private manageThreadComment(c: ThreadComment): { kind: CommentKind; id: number; onDeleted: () => void } | undefined {
+    const pr = this.pr
+    if (!pr || this.commit || !c.databaseId || !ownsComment(c.author, pr.viewer)) return undefined
+    return {
+      kind: 'review',
+      id: c.databaseId,
+      onDeleted: () => {
+        const thread = pr.threads.find((th) => th.comments.includes(c))
+        if (thread) {
+          thread.comments = thread.comments.filter((x) => x !== c)
+          if (thread.comments.length === 0) pr.threads = pr.threads.filter((th) => th !== thread)
+          this.updateFileHead(thread.path)
+          this.updateToolbar()
+        }
+        void this.reloadPr()
+      }
+    }
   }
 
   private applyRail(): void {
@@ -1463,7 +1680,7 @@ export class PrView {
       el: h('div', { class: 'tl-event' }, h('span', { class: 'tl-dot' }, icon('pr', 12)), avatar(pr.author, 16), h('b', null, pr.author), h('span', null, t('tl.openedPr')), h('span', { class: 'muted', title: fullTime(pr.createdAt) }, relTime(pr.createdAt)))
     })
     for (const c of pr.comments) {
-      items.push({ at: Date.parse(c.createdAt) || 0, el: h('div', { class: 'tl-card' }, this.commentEl(c, h('span', { class: 'muted' }, t('tl.commented')))) })
+      items.push({ at: Date.parse(c.createdAt) || 0, el: h('div', { class: 'tl-card' }, this.commentEl(c, h('span', { class: 'muted' }, t('tl.commented')), undefined, this.manageIssueComment(c))) })
     }
     for (const r of pr.reviews) {
       const verb =
@@ -1624,7 +1841,13 @@ export class PrView {
       h(
         'div',
         { class: 'rail-inner' },
-        h('div', { class: 'rail-section' }, h('div', { class: 'rail-h' }, 'Status'), h('div', { class: 'rail-row rail-status' }, stateBadge(pr), pr.state === 'OPEN' ? statusBadges(pr) : null)),
+        h(
+          'div',
+          { class: 'rail-section' },
+          h('div', { class: 'rail-h' }, 'Status'),
+          h('div', { class: 'rail-row rail-status' }, stateBadge(pr), pr.state === 'OPEN' ? statusBadges(pr) : null),
+          pr.state === 'OPEN' ? this.draftAction(pr) : null
+        ),
         h(
           'div',
           { class: 'rail-section' },
@@ -1709,14 +1932,34 @@ export class PrView {
     if (old && next) old.replaceWith(next)
   }
 
+  /** Every check; a failed one opens its log under it (click the row or the log icon). */
   private checkList(checks: ChecksSummary): HTMLElement {
     return h(
       'div',
       { class: 'check-list' },
-      (checks.items ?? []).map((c) =>
-        h(
+      (checks.items ?? []).map((c) => {
+        const failed = c.status === 'failure'
+        const key = checkKey(c)
+        const open = failed && this.openLog === key
+        const row = h(
           'div',
-          { class: 'check-item' },
+          {
+            class: `check-item${failed ? ' failed' : ''}${open ? ' open' : ''}`,
+            ...(failed
+              ? {
+                  role: 'button',
+                  tabindex: '0',
+                  title: open ? t('checks.hideLog') : t('checks.viewLog'),
+                  'aria-expanded': open ? 'true' : 'false',
+                  onClick: () => this.toggleLog(c),
+                  onKeydown: (e: KeyboardEvent) => {
+                    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                    e.preventDefault()
+                    this.toggleLog(c)
+                  }
+                }
+              : {})
+          },
           c.status === 'success'
             ? icon('check', 12, 'c-green')
             : c.status === 'failure'
@@ -1725,10 +1968,114 @@ export class PrView {
                 ? icon('dot', 12, 'c-yellow')
                 : icon('circle', 12, 'muted'),
           h('span', { class: 'name ellipsis', title: c.workflow ? `${c.workflow} / ${c.name}` : c.name }, c.name),
-          c.url ? h('button', { class: 'icon-btn xs', title: t('rail.viewDetails'), 'aria-label': t('rail.viewDetails'), onClick: () => void openExternal(c.url as string) }, icon('external', 11)) : null
+          failed ? h('span', { class: 'check-log-ic', 'aria-hidden': 'true' }, icon('log', 11)) : null,
+          c.url
+            ? h(
+                'button',
+                {
+                  class: 'icon-btn xs',
+                  title: t('rail.viewDetails'),
+                  'aria-label': t('rail.viewDetails'),
+                  onClick: (e: Event) => {
+                    e.stopPropagation()
+                    void openExternal(c.url as string)
+                  }
+                },
+                icon('external', 11)
+              )
+            : null
         )
-      )
+        return open ? h('div', { class: 'check-entry' }, row, this.logViewer(c)) : row
+      })
     )
+  }
+
+  private toggleLog(c: CheckItem): void {
+    const key = checkKey(c)
+    this.openLog = this.openLog === key ? null : key
+    if (this.openLog && !this.logs.get(key)?.log) void this.loadLog(c)
+    this.redrawChecks()
+  }
+
+  private async loadLog(c: CheckItem): Promise<void> {
+    const key = checkKey(c)
+    this.logs.set(key, { loading: true })
+    this.redrawChecks()
+    try {
+      const log = await request('pr.checkLog', { repo: this.opts.repo, number: this.opts.number, name: c.name, ...(c.url ? { url: c.url } : {}) }, { timeoutMs: 150_000 })
+      this.logs.set(key, { loading: false, log })
+    } catch (error) {
+      this.logs.set(key, { loading: false, error: errorText(error) })
+    }
+    if (!this.disposed) this.redrawChecks()
+  }
+
+  /** The check lists live in the header popover and the overview rail: draw both again. */
+  private redrawChecks(): void {
+    if (this.pop === 'checks') this.renderNav()
+    if (this.tab === 'overview') this.renderMain()
+  }
+
+  /** A clean, collapsible log: monospaced, scrollable, with "Ask agent why it failed". */
+  private logViewer(c: CheckItem): HTMLElement {
+    const state = this.logs.get(checkKey(c)) ?? { loading: true }
+    const log = state.log
+    const ask = h(
+      'button',
+      {
+        class: 'btn btn-xs btn-primary',
+        disabled: !log,
+        title: t('checks.askWhyTitle'),
+        onClick: () => {
+          if (!log) return
+          this.setPop(null)
+          this.askAgent(checkLogAttachment(c, log))
+          this.chat.ask(askWhyPrompt(c.workflow ? `${c.workflow} / ${c.name}` : c.name))
+        }
+      },
+      icon('agent', 11),
+      t('checks.askWhy')
+    )
+    const copy = log?.text
+      ? h(
+          'button',
+          {
+            class: 'icon-btn xs',
+            title: t('checks.copyLog'),
+            'aria-label': t('checks.copyLog'),
+            onClick: async () => {
+              if (await copyText(log.text)) toast(t('common.copied'), 'success', undefined, 1500)
+            }
+          },
+          icon('copy', 11)
+        )
+      : null
+    const body = state.loading
+      ? h('div', { class: 'check-log-note' }, h('span', { class: 'spinner sm' }), t('checks.loadingLog'))
+      : state.error
+        ? h('div', { class: 'check-log-note c-red' }, t('checks.logFailed', { error: state.error }))
+        : log && log.text
+          ? h('pre', { class: 'check-log-body mono' }, log.text)
+          : h('div', { class: 'check-log-note muted' }, log?.note ?? t('checks.noLog'))
+    const viewer = h(
+      'div',
+      { class: 'check-log' },
+      h(
+        'div',
+        { class: 'check-log-head' },
+        h('span', { class: 'xs muted ellipsis grow' }, log ? logSourceLabel(log) : ''),
+        copy,
+        ask
+      ),
+      log?.note && log.text ? h('div', { class: 'check-log-note xs muted' }, log.note) : null,
+      body
+    )
+    // Open at the end: the error is usually in the last lines.
+    requestAnimationFrame(() => {
+      const pre = viewer.querySelector('pre')
+      if (pre) pre.scrollTop = pre.scrollHeight
+    })
+    return viewer
   }
 
   private goToThread(thread: ReviewThread): void {
@@ -1759,7 +2106,7 @@ export class PrView {
     reply: (t, body) => this.reply(t, body),
     setResolved: (t, r) => this.setResolved(t, r),
     askAgent: (att) => this.askAgent(att),
-    renderComment: (c: ThreadComment, ctx?: CommentContext) => this.commentEl(c, undefined, ctx),
+    renderComment: (c: ThreadComment, ctx?: CommentContext) => this.commentEl(c, undefined, ctx, this.manageThreadComment(c)),
     noteComposer: (el) => (this.lastComposer = el),
     fileLines: (path) => this.fileLines(path),
     imageSide: (path, side) => this.imageSide(path, side),

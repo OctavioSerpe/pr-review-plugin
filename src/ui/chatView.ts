@@ -3,7 +3,7 @@
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
 import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatUpload } from '../protocol.ts'
 import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
-import { dateLocale, t } from '../shared/i18n.ts'
+import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
 import { copyText, errorText, request, toast } from './bridge.ts'
@@ -87,6 +87,8 @@ interface RunState {
   text: string
   seq: number
   activity: string | null
+  /** The tools the agent used so far this turn (`Reading src/a.ts`…). */
+  steps: string[]
   /** Who is answering (from the picker, then as the worker stamped it). */
   agent: AgentId | null
   label: string | null
@@ -97,6 +99,8 @@ export class ChatView {
   private readonly key: string
   private messages: ChatMessage[] = []
   private run: RunState | null = null
+  /** The live steps list is open (the user can fold it while the agent works). */
+  private stepsOpen = true
   private attachments: ChatAttachment[] = []
   private workspace: AgentWorkspace | null = null
   private launchOpen = false
@@ -221,7 +225,7 @@ export class ChatView {
     this.renderList()
     this.subs.push(
       orca.plugin.on('chat.delta', (p) => {
-        if (p.key === this.key) this.onDelta(p.runId, p.seq, p.delta, p.activity)
+        if (p.key === this.key) this.onDelta(p.runId, p.seq, p.delta, p.activity, p.steps)
       }),
       orca.plugin.on('chat.done', (p) => {
         if (p.key !== this.key) return
@@ -248,6 +252,7 @@ export class ChatView {
           text: '',
           seq: 0,
           activity: t('chat.resuming'),
+          steps: [],
           agent: history.agent ?? null,
           label: lastBy && lastBy.agent === history.agent ? lastBy.label : null
         }
@@ -531,6 +536,7 @@ export class ChatView {
     return h(
       'div',
       { class: `msg assistant${failed ? ' error' : ''}` },
+      m.steps && m.steps.length > 0 ? this.stepsEl(m.steps, m.stepsOmitted ?? 0, false) : null,
       h('div', { class: 'bubble md', html: renderMarkdown(m.text) }),
       h(
         'div',
@@ -562,6 +568,30 @@ export class ChatView {
         )
       )
     )
+  }
+
+  /** What the agent did for an answer, one line per tool call: open while it works (unless
+   *  folded), folded once answered. */
+  private stepsEl(steps: string[], omitted: number, live: boolean): HTMLElement {
+    const total = steps.length + omitted
+    const summary = h(
+      'summary',
+      { class: 'steps-sum' },
+      icon('chevron-right', 11, 'steps-chev'),
+      live ? h('span', { class: 'spinner sm' }) : icon('bolt', 11),
+      tn(total, 'chat.stepsOne', 'chat.stepsOther'),
+      live && steps.length > 0 ? h('span', { class: 'steps-last' }, steps[steps.length - 1]) : null
+    )
+    const list = h(
+      'ol',
+      { class: 'steps-list', start: omitted + 1 },
+      omitted > 0 ? h('li', { class: 'steps-more' }, tn(omitted, 'chat.stepsEarlierOne', 'chat.stepsEarlierOther')) : null,
+      steps.map((s, i) => h('li', { class: live && i === steps.length - 1 ? 'now' : '' }, s))
+    )
+    const el = h('details', { class: `steps${live ? ' live' : ''}`, 'data-steps': live ? '' : null }, summary, list) as HTMLDetailsElement
+    el.open = live ? this.stepsOpen : false
+    if (live) el.addEventListener('toggle', () => (this.stepsOpen = el.open))
+    return el
   }
 
   private renderList(): void {
@@ -610,6 +640,7 @@ export class ChatView {
         h(
           'div',
           { class: 'msg assistant' },
+          this.run.steps.length > 0 ? this.stepsEl(this.run.steps, 0, true) : h('div', { 'data-steps-slot': '' }),
           this.streamEl,
           h(
             'div',
@@ -960,6 +991,12 @@ export class ChatView {
     this.streamEl.classList.toggle('cursor', true)
     const act = this.list.querySelector('[data-activity]')
     if (act) act.replaceChildren(h('span', { class: 'spinner sm' }), this.run.activity ?? (this.run.text ? t('chat.writing') : t('chat.thinking')))
+    const steps = this.list.querySelector('[data-steps], [data-steps-slot]')
+    if (steps && this.run.steps.length > 0 && Number((steps as HTMLElement).dataset.n ?? -1) !== this.run.steps.length) {
+      const fresh = this.stepsEl(this.run.steps, 0, true)
+      fresh.dataset.n = String(this.run.steps.length)
+      steps.replaceWith(fresh)
+    }
   }
 
   private queuePaint(): void {
@@ -1009,7 +1046,8 @@ export class ChatView {
     }
     this.messages.push(optimistic)
     const agent = this.bar.choice()
-    this.run = { runId: '', text: '', seq: 0, activity: t('chat.preparing'), agent: agent?.agent ?? null, label: this.bar.label() }
+    this.run = { runId: '', text: '', seq: 0, activity: t('chat.preparing'), steps: [], agent: agent?.agent ?? null, label: this.bar.label() }
+    this.stepsOpen = true
     this.renderList()
     this.renderFoot()
     this.renderHead()
@@ -1093,7 +1131,7 @@ export class ChatView {
     }
   }
 
-  private onDelta(runId: string, seq: number, delta: string, activity?: string): void {
+  private onDelta(runId: string, seq: number, delta: string, activity?: string, steps?: string[]): void {
     const run = this.run
     if (!run) return
     if (!run.runId) run.runId = runId
@@ -1101,6 +1139,7 @@ export class ChatView {
     if (seq === run.seq + 1) {
       run.text += delta
       run.seq = seq
+      if (steps && steps.length > 0) run.steps = [...run.steps, ...steps].slice(-200)
     } else if (seq > run.seq + 1) {
       void this.resync()
     }
@@ -1148,6 +1187,7 @@ export class ChatView {
         run.text = status.text
         run.seq = status.seq
         if (status.activity) run.activity = status.activity
+        if (status.steps) run.steps = status.steps
         this.queuePaint()
       }
       if (!status.running) {

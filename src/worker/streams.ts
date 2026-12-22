@@ -42,6 +42,14 @@ export function activityLabel(name: string, input: unknown): string {
   switch (name) {
     case 'Read':
       return t('st.reading', { file: basename(s('file_path')) || t('st.file') })
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return t('st.editing', { file: basename(s('file_path') || s('notebook_path')) || t('st.file') })
+    case 'Write':
+      return t('st.writingFile', { file: basename(s('file_path')) || t('st.file') })
+    case 'TodoWrite':
+      return t('st.planning')
     case 'Grep':
       return t('st.searching', { q: clip(s('pattern'), 40) })
     case 'Glob':

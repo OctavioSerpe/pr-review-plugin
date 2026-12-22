@@ -22,6 +22,21 @@ import { isSubmitKey } from './keys.ts'
 import { languageFor, renderTokens, tokenizeLines, type Token } from './highlight.ts'
 import { imageCompare, type ImagePane, type ImageSide } from './images.ts'
 import {
+  applyExpand,
+  endsFile,
+  gapActions,
+  gapKind,
+  gapSize,
+  gapSpan,
+  hiddenIn,
+  revealedRanges,
+  type ExpandDir,
+  type GapAction,
+  type GapKind,
+  type GapReveal,
+  type GapSpan
+} from './expand.ts'
+import {
   anchorPending,
   anchorThreads,
   codeFor,
@@ -242,8 +257,6 @@ export function armDefinitionClicks(root: HTMLElement, pick: (hit: { word: strin
 
 /** Lines above this wait for a click before drawing. */
 export const LARGE_DIFF_LINES = 1500
-/** Unchanged lines revealed per click on a separator. */
-const EXPAND_STEP = 120
 
 interface Target {
   line: DiffLine
@@ -385,8 +398,9 @@ export class FileDiff {
   private lang: string | null
   private tokens = new Map<DiffLine, Token[]>()
   private marks = new Map<DiffLine, WordRange[]>()
-  /** Gap index (0..hunks.length) → how many unchanged lines are revealed there. */
-  private revealed = new Map<number, number>()
+  /** Gap index (0..hunks.length) → unchanged lines revealed there, after the previous hunk
+   *  (`top`) and before the next one (`bottom`). */
+  private revealed = new Map<number, GapReveal>()
   private fileText: string[] | null = null
   private loadingGap: number | null = null
 
@@ -590,24 +604,46 @@ export class FileDiff {
     return this.targets.push({ line, side, n, hunk, extra }) - 1
   }
 
-  /** Hunk separator: the function it is in, and how many unchanged lines hide above it. */
+  /** Hunk separator: the function it is in, and Linear-style bars that reveal the unchanged
+   *  lines hidden there (`↑` / `↓ Expand 20 lines`, or `↕ Expand N lines` for a small gap). */
   private gapRow(k: number, span: number): HTMLTableRowElement | null {
     const hunk = this.hunks[k] as DiffHunk | undefined
-    const hidden = this.hiddenCount(k)
+    const { kind, hidden } = this.gapInfo(k)
     const section = hunk?.section ?? ''
-    if (hidden === 0 && !(k < this.hunks.length && section)) return null
-    const canExpand = hidden > 0 && this.file.status !== 'added' && this.file.status !== 'deleted'
-    const label = hidden > 0 ? tn(hidden, 'dv.hiddenOne', 'dv.hiddenOther') : ''
-    const ic = k === 0 ? 'arrow-up' : k === this.hunks.length ? 'arrow-down' : 'unfold'
+    const actions = this.canExpand() ? gapActions(kind, hidden) : []
+    if (actions.length === 0 && !(hunk && section)) return null
     const loading = this.loadingGap === k
+    const bar = (a: GapAction) =>
+      h(
+        'button',
+        {
+          class: `gap-expand ${a.dir}`,
+          'data-act': 'expand',
+          'data-gap': k,
+          'data-dir': a.dir,
+          disabled: loading,
+          title:
+            a.dir === 'up'
+              ? t('dv.expandUpTitle', { n: a.n })
+              : a.dir === 'down'
+                ? t('dv.expandDownTitle', { n: a.n })
+                : t('dv.expandAllTitle', { n: a.n })
+        },
+        loading ? h('span', { class: 'spinner sm' }) : icon(a.dir === 'up' ? 'arrow-up' : a.dir === 'down' ? 'arrow-down' : 'unfold', 11),
+        tn(a.n, 'dv.expandOne', 'dv.expandOther')
+      )
     return h(
       'tr',
-      { class: 'gap' },
+      { class: `gap${actions.length ? ' can-expand' : ''}` },
       h(
         'td',
         { class: 'gap-gutter', colspan: span === 3 ? 2 : 1 },
-        canExpand
-          ? h('button', { class: 'gap-btn', 'data-act': 'expand', 'data-gap': k, title: t('dv.showUnchanged'), 'aria-label': t('dv.showUnchanged') }, icon(ic, 12))
+        actions[0]
+          ? h(
+              'button',
+              { class: 'gap-btn', 'data-act': 'expand', 'data-gap': k, 'data-dir': actions[0].dir, title: t('dv.showUnchanged'), 'aria-label': t('dv.showUnchanged') },
+              icon(actions[0].dir === 'up' ? 'arrow-up' : actions[0].dir === 'down' ? 'arrow-down' : 'unfold', 12)
+            )
           : null
       ),
       h(
@@ -616,15 +652,8 @@ export class FileDiff {
         h(
           'div',
           { class: 'gap-inner' },
+          actions.length ? h('span', { class: 'gap-bars' }, actions.map(bar)) : null,
           h('span', { class: 'gap-ctx', title: section }, section),
-          label
-            ? h(
-                canExpand ? 'button' : 'span',
-                canExpand ? { class: 'gap-count', 'data-act': 'expand', 'data-gap': k } : { class: 'gap-count' },
-                loading ? h('span', { class: 'spinner sm' }) : icon(ic, 11),
-                label
-              )
-            : h('span'),
           hunk && k < this.hunks.length
             ? h('span', { class: 'gap-actions' }, h('button', { class: 'btn btn-xs btn-ghost', 'data-act': 'ask-hunk', 'data-h': k, title: t('dv.askHunkTitle') }, icon('agent', 11), t('dv.ask')))
             : h('span')
@@ -633,50 +662,42 @@ export class FileDiff {
     )
   }
 
-  /** Unchanged lines still hidden at gap `k` (`k === hunks.length` is the end of the file). */
-  private hiddenCount(k: number): number {
-    const total = this.gapSize(k)
-    return Math.max(0, total - (this.revealed.get(k) ?? 0))
+  /** Only a file with both sides can show its unchanged lines (they come from the head commit). */
+  private canExpand(): boolean {
+    return this.file.status !== 'added' && this.file.status !== 'deleted' && this.hunks.length > 0
   }
 
-  private gapSize(k: number): number {
-    if (k < this.hunks.length) return hiddenBefore(this.hunks)[k]
-    // The end of the file is only known once its text was loaded (from expanding a gap).
-    if (!this.fileText) return 0
-    const last = this.hunks[this.hunks.length - 1]
-    return Math.max(0, this.fileText.length - (last.newStart + last.newLines - 1))
+  /** Gap `k` (`k === hunks.length` is the end of the file): its lines and how many still hide.
+   *  An end not loaded yet counts as unknown when the last hunk may not be the file's end. */
+  private gapInfo(k: number): { kind: GapKind; span: GapSpan | null; size: number | null; hidden: number | null } {
+    const kind = gapKind(this.hunks, k)
+    const span = gapSpan(this.hunks, k, this.fileText ? this.fileText.length : null)
+    let size = gapSize(span)
+    if (size === null && endsFile(this.hunks)) size = 0
+    return { kind, span, size, hidden: hiddenIn(size, this.revealed.get(k)) }
   }
 
-  /** Context lines revealed at gap `k`, as diff lines (numbers on both sides). */
-  private revealedLines(k: number): DiffLine[] {
-    const count = this.revealed.get(k) ?? 0
-    if (!count || !this.fileText) return []
-    let newFrom: number
-    let newTo: number
-    let offset: number
-    if (k < this.hunks.length) {
-      const hunk = this.hunks[k]
-      newTo = hunk.newStart - 1
-      newFrom = Math.max(newTo - count + 1, k === 0 ? 1 : this.hunks[k - 1].newStart + this.hunks[k - 1].newLines)
-      offset = hunk.oldStart - hunk.newStart
-    } else {
-      const last = this.hunks[this.hunks.length - 1]
-      newFrom = last.newStart + last.newLines
-      newTo = Math.min(this.fileText.length, newFrom + count - 1)
-      offset = last.oldStart + last.oldLines - (last.newStart + last.newLines)
-    }
+  /** Context lines revealed at the top or bottom of gap `k`, as diff lines (numbers on both
+   *  sides, syntax colors). */
+  private revealedLines(k: number, part: 'top' | 'bottom'): DiffLine[] {
+    const reveal = this.revealed.get(k)
+    if (!reveal || !this.fileText) return []
+    const { span, size } = this.gapInfo(k)
+    if (!span || !size) return []
+    const range = revealedRanges(span, size, reveal)[part]
+    if (!range) return []
     const out: DiffLine[] = []
-    for (let n = newFrom; n <= newTo; n++) {
+    for (let n = range[0]; n <= range[1]; n++) {
       const text = this.fileText[n - 1]
       if (text === undefined) continue
-      out.push({ type: 'context', oldLine: n + offset, newLine: n, text })
+      out.push({ type: 'context', oldLine: n + span.offset, newLine: n, text })
     }
     const tokens = tokenizeLines(out.map((l) => l.text), this.lang)
     out.forEach((l, i) => this.tokens.set(l, tokens[i]))
     return out
   }
 
-  private async expand(k: number): Promise<void> {
+  private async expand(k: number, dir: ExpandDir): Promise<void> {
     if (this.loadingGap !== null) return
     if (!this.fileText) {
       this.loadingGap = k
@@ -689,8 +710,8 @@ export class FileDiff {
       }
       this.fileText = lines
     }
-    const size = this.gapSize(k)
-    this.revealed.set(k, Math.min(size, (this.revealed.get(k) ?? 0) + EXPAND_STEP))
+    const { size } = this.gapInfo(k)
+    if (size) this.revealed.set(k, applyExpand(this.revealed.get(k) ?? { top: 0, bottom: 0 }, dir, size))
     this.render()
   }
 
@@ -748,11 +769,10 @@ export class FileDiff {
       }
     }
     for (let k = 0; k <= this.hunks.length; k++) {
+      for (const line of this.revealedLines(k, 'top')) row(line, k, true)
       const gap = this.gapRow(k, 3)
-      const end = k === this.hunks.length
-      if (gap && !end) body.appendChild(gap)
-      for (const line of this.revealedLines(k)) row(line, k, true)
-      if (gap && end) body.appendChild(gap)
+      if (gap) body.appendChild(gap)
+      for (const line of this.revealedLines(k, 'bottom')) row(line, k, true)
       const hunk = this.hunks[k]
       if (!hunk) continue
       for (const line of hunk.lines) row(line, k, false)
@@ -781,11 +801,10 @@ export class FileDiff {
       if (more) body.appendChild(more)
     }
     for (let k = 0; k <= this.hunks.length; k++) {
+      for (const line of this.revealedLines(k, 'top')) pushRow(line, line, k, true)
       const gap = this.gapRow(k, 4)
-      const end = k === this.hunks.length
-      if (gap && !end) body.appendChild(gap)
-      for (const line of this.revealedLines(k)) pushRow(line, line, k, true)
-      if (gap && end) body.appendChild(gap)
+      if (gap) body.appendChild(gap)
+      for (const line of this.revealedLines(k, 'bottom')) pushRow(line, line, k, true)
       const hunk = this.hunks[k]
       if (!hunk) continue
       const ls = hunk.lines
@@ -1125,7 +1144,8 @@ export class FileDiff {
     if (!btn || !this.el.contains(btn)) return
     const act = btn.dataset.act
     if (act === 'expand') {
-      void this.expand(Number(btn.dataset.gap))
+      const dir = btn.dataset.dir
+      void this.expand(Number(btn.dataset.gap), dir === 'up' || dir === 'down' || dir === 'all' ? dir : 'up')
       return
     }
     if (act === 'ask-hunk') {

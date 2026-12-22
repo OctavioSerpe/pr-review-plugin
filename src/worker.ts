@@ -1,6 +1,7 @@
 // The plugin's worker: every GitHub call (through `gh`) and every agent call (Claude, Codex,
 // Antigravity or Devin CLIs) happens here, never in a frame. Frames ask with `orca.plugin.request`; chat text streams back
 // with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
+import { isCommentKind, ownsComment, type CommentKind } from './shared/comments.ts'
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentChoice, AgentId, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
@@ -29,6 +30,7 @@ import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
 import { ChatManager } from './worker/chat.ts'
+import { checkLogTarget, checkRunReport, cleanLog, trimLog } from './worker/checks.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
@@ -171,6 +173,14 @@ function textOf(value: unknown, what: keyof typeof TEXT_ERRORS, max = 65_000): s
   if (typeof value !== 'string' || !value.trim()) fail('invalid_params', t(TEXT_ERRORS[what][0]))
   if (value.length > max) fail('invalid_params', t(TEXT_ERRORS[what][1]))
   return value
+}
+
+/** `{ kind, id }` of a comment to edit or delete. */
+function commentRefOf(input: { kind?: unknown; id?: unknown }): { kind: CommentKind; id: number } {
+  if (!isCommentKind(input?.kind)) fail('invalid_params', t('w.badCommentRef'))
+  const id = input.id
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) fail('invalid_params', t('w.badCommentRef'))
+  return { kind: input.kind, id }
 }
 
 function validComment(c: InlineCommentInput): InlineCommentInput {
@@ -336,6 +346,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     spawn: deps.spawn,
     resolve: resolveAgent,
     model: () => setting('chatModel'),
+    instructions: () => setting('reviewInstructions'),
     catalog: async (agent) => catalogs.cached(agent) ?? (await catalogs.list(agent)).models,
     flushMs: deps.flushMs,
     uploadsRoot: deps.uploadsRoot
@@ -479,6 +490,12 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     prCache.delete(prKey(repoSlug(ref), number))
   }
 
+  /** Only the viewer's own comments can be edited or deleted here (GitHub would let an admin
+   *  change anyone's). */
+  const ownCommentOrFail = async (ref: RepoRef, kind: CommentKind, id: number): Promise<void> => {
+    const [author, viewer] = await Promise.all([github.commentAuthor(ref, kind, id), github.viewer(ref)])
+    if (!ownsComment(author, viewer)) fail('not_permitted', t('w.notYourComment'))
+  }
   const notify = (title: string, body?: string) => {
     void orca.host.call('notifications.show', body ? { title, body } : { title }).catch(() => undefined)
   }
@@ -1023,6 +1040,78 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', t('w.badThread'))
       const isResolved = await github.setResolved(ref, input.threadId, Boolean(input.resolved))
       return { ok: true as const, isResolved }
+    }),
+
+    // A failed check's log: GitHub Actions through `gh run view --log-failed`, other check runs
+    // through their report and annotations, external services only by their link.
+    orca.panels.handle('pr.checkLog', async (input, { signal }) => {
+      const ref = refOf(input)
+      const name = typeof input.name === 'string' ? input.name.slice(0, 200) : 'check'
+      const url = typeof input.url === 'string' ? input.url.slice(0, 2000) : null
+      let target = checkLogTarget(url)
+      // A log of another repository is never read: the URL must be this PR's repository.
+      const sameRepo = (o: string, r: string) => ref.host === 'github.com' && o.toLowerCase() === ref.owner.toLowerCase() && r.toLowerCase() === ref.repo.toLowerCase()
+      if (target.kind !== 'external' && !sameRepo(target.owner, target.repo)) target = { kind: 'external', url }
+      const notes: string[] = []
+      if (target.kind === 'actions') {
+        try {
+          const lines = cleanLog(await github.failedLog(ref, target.runId, target.jobId, signal))
+          if (lines.some((l) => l.trim())) {
+            const log = trimLog(lines)
+            return { name, source: 'actions' as const, text: log.text, truncated: log.truncated, lines: log.total, url }
+          }
+          notes.push(t('w.logEmpty'))
+        } catch (error) {
+          notes.push((error as Error).message.split('\n')[0].slice(0, 300))
+        }
+        // An Actions job is also a check run (same id): its report may still say why.
+        if (target.jobId) target = { kind: 'check-run', owner: target.owner, repo: target.repo, checkRunId: target.jobId }
+      }
+      if (target.kind === 'check-run') {
+        try {
+          const { run, annotations } = await github.checkRun(ref, target.checkRunId, signal)
+          const report = checkRunReport(run as Parameters<typeof checkRunReport>[0], annotations)
+          if (report.trim()) {
+            const log = trimLog(report.split('\n'))
+            return { name, source: 'check-run' as const, text: log.text, truncated: log.truncated, lines: log.total, url, ...(notes.length ? { note: notes.join(' · ') } : {}) }
+          }
+        } catch (error) {
+          notes.push((error as Error).message.split('\n')[0].slice(0, 300))
+        }
+      }
+      return { name, source: 'external' as const, text: '', truncated: false, lines: 0, url, note: notes.length ? notes.join(' · ') : t('w.logExternal') }
+    }),
+
+    orca.panels.handle('pr.editComment', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const { kind, id } = commentRefOf(input)
+      const body = textOf(input.body, 'comment')
+      await ownCommentOrFail(ref, kind, id)
+      const saved = await github.editComment(ref, kind, id, body)
+      invalidate(ref, number)
+      return { ok: true as const, body: saved }
+    }),
+
+    orca.panels.handle('pr.deleteComment', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      const { kind, id } = commentRefOf(input)
+      await ownCommentOrFail(ref, kind, id)
+      await github.deleteComment(ref, kind, id)
+      invalidate(ref, number)
+      return { ok: true as const }
+    }),
+
+    orca.panels.handle('pr.setDraft', async (input) => {
+      const ref = refOf(input)
+      const number = numberOf(input)
+      if (typeof input.draft !== 'boolean') fail('invalid_params', t('w.badDraft'))
+      await github.setDraft(ref, number, input.draft)
+      invalidate(ref, number)
+      notify(t(input.draft ? 'w.convertedToDraft' : 'w.markedReady'), `${repoSlug(ref)}#${number}`)
+      const pr = await loadPr(ref, number, 0).catch(() => null)
+      return { ok: true as const, pr }
     }),
 
     orca.panels.handle('pr.openEditor', async (input) => {

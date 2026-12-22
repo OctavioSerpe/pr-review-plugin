@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, a Multi-PR Batch Hub with one agent chat for several pasted PR links, and quick actions to open copied PR links or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",
@@ -148,6 +148,16 @@
         "default": "",
         "placeholder": "sonnet",
         "maxLength": 100
+      },
+      {
+        "key": "reviewInstructions",
+        "title": "Custom review instructions",
+        "description": "Extra instructions appended to every PR and Batch Hub agent chat prompt (e.g. always check auth, migrations, edge cases, or reply language).",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "maxLength": 4000,
+        "placeholder": "e.g. Focus on security, database migrations, and missing edge-case tests."
       },
       {
         "key": "launchAgent",

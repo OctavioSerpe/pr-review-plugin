@@ -46,6 +46,21 @@ export interface CheckItem {
   url?: string
 }
 
+/** What `pr.checkLog` answers: the log (or report) of one failed check. */
+export interface CheckLog {
+  name: string
+  /** GitHub Actions (`gh run view --log-failed`), a check run's report, or an external service. */
+  source: 'actions' | 'check-run' | 'external'
+  /** Clean text without colors; '' when there is none to show. */
+  text: string
+  truncated: boolean
+  /** Lines in the whole log. */
+  lines: number
+  url: string | null
+  /** Why there is no (full) log, when there is not. */
+  note?: string
+}
+
 export interface ChecksSummary {
   state: ChecksState
   total: number
@@ -82,6 +97,8 @@ export interface PrSummary {
 
 export interface IssueComment {
   id: string
+  /** The REST id (for Edit and Delete), or null when unknown. */
+  databaseId?: number | null
   author: string
   body: string
   createdAt: string
@@ -279,6 +296,10 @@ export interface ChatMessage {
   status?: 'done' | 'error' | 'cancelled'
   /** Which agent and model wrote an assistant message. */
   by?: AgentStamp
+  /** The tools the agent used for an answer (`Reading src/a.ts`…), the last few. */
+  steps?: string[]
+  /** Steps before `steps` that the history leaves out. */
+  stepsOmitted?: number
 }
 
 export interface ChatHistory {
@@ -344,6 +365,8 @@ export interface ChatRunStatus {
   text: string
   seq: number
   activity: string | null
+  /** The run's tool steps so far (the last ones). */
+  steps?: string[]
 }
 
 export interface AgentWorkspace {
@@ -480,6 +503,27 @@ declare module 'orca' {
       input: { repo: string; threadId: string; resolved: boolean }
       output: { ok: true; isResolved: boolean }
     }
+    /** A failed check's log, trimmed to what explains the failure (see worker/checks.ts). */
+    'pr.checkLog': {
+      input: { repo: string; number: number; name: string; url?: string }
+      output: CheckLog
+    }
+    /** Edits one of the viewer's own comments: a conversation (`issue`) or review-thread
+     *  (`review`) comment, by its REST id. Refused for anyone else's comment. */
+    'pr.editComment': {
+      input: { repo: string; number: number; kind: 'issue' | 'review'; id: number; body: string }
+      output: { ok: true; body: string }
+    }
+    /** Deletes one of the viewer's own comments (refused for anyone else's). */
+    'pr.deleteComment': {
+      input: { repo: string; number: number; kind: 'issue' | 'review'; id: number }
+      output: { ok: true }
+    }
+    /** `gh pr ready` (draft: false) or `gh pr ready --undo` (draft: true). */
+    'pr.setDraft': {
+      input: { repo: string; number: number; draft: boolean }
+      output: { ok: true; pr: PrDetail | null }
+    }
     /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` puts the
      *  tab in a local workspace of the PR's repo when there is one (a pasted link); the default
      *  keeps the focused workspace. `noWorkspace` means Orca has no local workspace at all. */
@@ -560,7 +604,7 @@ declare module 'orca' {
   }
   interface PluginPanelEvents {
     /** Coalesced streaming text (and the tool the agent is using), every ~150 ms. */
-    'chat.delta': { runId: string; key: string; seq: number; delta: string; activity?: string }
+    'chat.delta': { runId: string; key: string; seq: number; delta: string; activity?: string; steps?: string[] }
     /** `mode: 'edit'`: the agent could change the PR (comments, commits), so views reload it. */
     'chat.done': { runId: string; key: string; message: ChatMessage; sessionId: string | null; mode?: ChatMode }
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }

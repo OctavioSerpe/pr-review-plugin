@@ -593,8 +593,9 @@ test('comments, inline comments, replies and resolve go through gh without a she
 const WS_PATH = '/Users/me/code/demo'
 const WS_ID = `repo-1::${WS_PATH}`
 
-function workspaceHost(extra: Record<string, unknown> = {}, wsPath = WS_PATH, wsId = WS_ID) {
+function workspaceHost(extra: Record<string, unknown> = {}, wsPath = WS_PATH, wsId = WS_ID, settings?: Record<string, string>) {
   return mockHost({
+    ...(settings ? { settings } : {}),
     results: {
       'workspace.readContext': { workspaceId: wsId, branch: 'feat', displayName: 'demo', terminals: [] },
       'workspace.list': {
@@ -1794,5 +1795,157 @@ test('batch.chatSend gives the agent every PR of the group and the full diff of 
   assert.deepEqual((await mounted.request('chat.history', { repo: REPO, number: 7 })).messages, [])
   await mounted.request('batch.chatClear', { id: 'b3' })
   assert.deepEqual((await mounted.request('batch.chatHistory', { id: 'b3' })).messages, [])
+  await mounted.deactivate()
+})
+
+
+// ---------------------------------------------------------------------------- v0.6: own comments,
+// draft state, failed check logs, live tool steps and the reviewInstructions setting
+
+test('pr.editComment and pr.deleteComment change only the viewer\'s own comments', async () => {
+  const w = worker([
+    [/^gh api user --jq \.login$/, 'erin\n'],
+    [/^gh api repos\/octo\/demo\/issues\/comments\/101 --jq \.user\.login$/, 'erin\n'],
+    [/^gh api repos\/octo\/demo\/pulls\/comments\/202 --jq \.user\.login$/, 'Erin\n'],
+    [/^gh api repos\/octo\/demo\/issues\/comments\/303 --jq \.user\.login$/, 'bob\n'],
+    [/^gh api --method PATCH repos\/octo\/demo\/issues\/comments\/101 --input -$/, (call) => JSON.stringify({ body: JSON.parse(call.input ?? '{}').body })],
+    [/^gh api --method DELETE repos\/octo\/demo\/pulls\/comments\/202$/, '']
+  ])
+  const mounted = await w.mount()
+  const edited = await mounted.request('pr.editComment', { repo: REPO, number: 7, kind: 'issue', id: 101, body: 'fixed typo' })
+  assert.deepEqual(edited, { ok: true, body: 'fixed typo' })
+  const patch = w.runner.calls.find((c) => c.args.includes('PATCH'))
+  assert.deepEqual(JSON.parse(patch?.input ?? '{}'), { body: 'fixed typo' })
+
+  assert.deepEqual(await mounted.request('pr.deleteComment', { repo: REPO, number: 7, kind: 'review', id: 202 }), { ok: true })
+  assert.ok(w.runner.calls.some((c) => c.args.join(' ') === 'api --method DELETE repos/octo/demo/pulls/comments/202'))
+
+  // Someone else's comment: refused before any write.
+  const writes = () => w.runner.calls.filter((c) => c.args.includes('PATCH') || c.args.includes('DELETE')).length
+  const before = writes()
+  await assert.rejects(mounted.request('pr.editComment', { repo: REPO, number: 7, kind: 'issue', id: 303, body: 'mine now' }), hasCode('not_permitted'))
+  await assert.rejects(mounted.request('pr.deleteComment', { repo: REPO, number: 7, kind: 'issue', id: 303 }), hasCode('not_permitted'))
+  assert.equal(writes(), before)
+  // Bad references and empty bodies never reach gh.
+  await assert.rejects(mounted.request('pr.editComment', { repo: REPO, number: 7, kind: 'commit' as never, id: 101, body: 'x' }), hasCode('invalid_params'))
+  await assert.rejects(mounted.request('pr.deleteComment', { repo: REPO, number: 7, kind: 'issue', id: -1 }), hasCode('invalid_params'))
+  await assert.rejects(mounted.request('pr.editComment', { repo: REPO, number: 7, kind: 'issue', id: 101, body: '  ' }), hasCode('invalid_params'))
+  await mounted.deactivate()
+})
+
+test('pr.get gives conversation comments their REST id, for Edit and Delete', async () => {
+  const w = worker(PR_ROUTES)
+  const mounted = await w.mount()
+  const pr = await mounted.request('pr.get', { repo: REPO, number: 7 })
+  assert.equal(pr.viewer, 'erin')
+  for (const c of pr.comments) assert.ok(c.databaseId === null || typeof c.databaseId === 'number')
+  await mounted.deactivate()
+})
+
+test('pr.setDraft runs gh pr ready, or gh pr ready --undo, and answers the PR again', async () => {
+  const w = worker([...PR_ROUTES, [/^gh pr ready 7 --repo octo\/demo( --undo)?$/, '']])
+  const mounted = await w.mount()
+  const ready = await mounted.request('pr.setDraft', { repo: REPO, number: 7, draft: false })
+  assert.equal(ready.ok, true)
+  assert.equal(ready.pr?.number, 7)
+  await mounted.request('pr.setDraft', { repo: REPO, number: 7, draft: true })
+  const readyCalls = w.runner.calls.filter((c) => c.args[0] === 'pr' && c.args[1] === 'ready').map((c) => c.args.join(' '))
+  assert.deepEqual(readyCalls, ['pr ready 7 --repo octo/demo', 'pr ready 7 --repo octo/demo --undo'])
+  await assert.rejects(mounted.request('pr.setDraft', { repo: REPO, number: 7, draft: 'yes' as never }), hasCode('invalid_params'))
+  await mounted.deactivate()
+})
+
+const FAILED_LOG = [
+  'test\tRun npm test\t2026-12-01T10:00:00.1234567Z > demo@1.0.0 test',
+  'test\tRun npm test\t2026-12-01T10:00:01.0000000Z \u001b[31mFAIL\u001b[0m src/a.test.ts',
+  'test\tRun npm test\t2026-12-01T10:00:02.0000000Z ##[error]Process completed with exit code 1.'
+].join('\n')
+
+test('pr.checkLog reads a GitHub Actions job with gh run view --log-failed, clean of colors', async () => {
+  const w = worker([[/^gh run view 111 --repo octo\/demo --job 222 --log-failed$/, FAILED_LOG]])
+  const mounted = await w.mount()
+  const log = await mounted.request('pr.checkLog', { repo: REPO, number: 7, name: 'test', url: 'https://github.com/octo/demo/actions/runs/111/job/222' })
+  assert.equal(log.source, 'actions')
+  assert.equal(log.text, ['── Run npm test ──', '> demo@1.0.0 test', 'FAIL src/a.test.ts', '##[error]Process completed with exit code 1.'].join('\n'))
+  assert.equal(log.truncated, false)
+  await mounted.deactivate()
+})
+
+test('pr.checkLog falls back to the check run report, and never reads another repository', async () => {
+  const w = worker([
+    [/^gh run view 111 --repo octo\/demo --job 222 --log-failed$/, new Error('log not found: logs expired')],
+    [/^gh api repos\/octo\/demo\/check-runs\/222$/, JSON.stringify({ name: 'lint', output: { title: '2 errors', summary: 'ESLint found problems', text: null } })],
+    [/^gh api repos\/octo\/demo\/check-runs\/222\/annotations\?per_page=50$/, JSON.stringify([{ path: 'src/a.ts', start_line: 4, annotation_level: 'failure', message: 'no-unused-vars' }])]
+  ])
+  const mounted = await w.mount()
+  const log = await mounted.request('pr.checkLog', { repo: REPO, number: 7, name: 'lint', url: 'https://github.com/octo/demo/actions/runs/111/job/222' })
+  assert.equal(log.source, 'check-run')
+  assert.match(log.text, /# 2 errors/)
+  assert.match(log.text, /\[failure\] src\/a\.ts:4 no-unused-vars/)
+  assert.match(log.note ?? '', /logs expired/)
+
+  // A link to another repository, or an external service: only the link, no gh call.
+  const before = w.runner.calls.length
+  const other = await mounted.request('pr.checkLog', { repo: REPO, number: 7, name: 'x', url: 'https://github.com/evil/repo/actions/runs/1/job/2' })
+  const external = await mounted.request('pr.checkLog', { repo: REPO, number: 7, name: 'deploy', url: 'https://vercel.com/acme/demo/abc' })
+  assert.deepEqual([other.source, external.source], ['external', 'external'])
+  assert.equal(external.url, 'https://vercel.com/acme/demo/abc')
+  assert.equal(external.text, '')
+  assert.equal(w.runner.calls.length, before)
+  await mounted.deactivate()
+})
+
+const TOOL_STREAM = [
+  '{"type":"system","subtype":"init","session_id":"sess-t"}',
+  '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/src/a.ts"}}]}}',
+  '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"git status"}}]}}',
+  '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/src/b.ts"}}]}}',
+  '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Done."}]}}',
+  '{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"sess-t"}'
+]
+
+test('chat.send posts each tool step live and keeps them on the answer; reviewInstructions reach the prompt', async () => {
+  setLang('en')
+  const host = workspaceHost({}, WS_PATH, WS_ID, { reviewInstructions: '  Always check auth and migrations.  ' })
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host,
+    locale: 'en',
+    script: (_child, emit, close) => {
+      for (const line of TOOL_STREAM) emit(line)
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Check it' })
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  const steps = mounted.posts
+    .filter((p) => p.event === 'chat.delta')
+    .flatMap((p) => (p.payload as { steps?: string[] }).steps ?? [])
+  assert.deepEqual(steps, ['Reading a.ts', 'Running git status', 'Editing b.ts'])
+  const done = mounted.posts.find((p) => p.event === 'chat.done')?.payload as { message: { steps?: string[]; stepsOmitted?: number } }
+  assert.deepEqual(done.message.steps, ['Reading a.ts', 'Running git status', 'Editing b.ts'])
+  assert.equal(done.message.stepsOmitted, undefined)
+  const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
+  assert.deepEqual(history.messages[1].steps, done.message.steps)
+
+  const child = w.spawner.children[0]
+  const system = child.args[child.args.indexOf('--append-system-prompt') + 1]
+  assert.ok(system.endsWith('## Custom review instructions from the user\nFollow these in every answer, unless the user asks otherwise in the chat:\nAlways check auth and migrations.'))
+  await mounted.deactivate()
+})
+
+test('without reviewInstructions the system prompt has no custom section', async () => {
+  const w = worker([...PR_ROUTES, ...gitRoutes()], {
+    host: workspaceHost(),
+    script: (_child, emit, close) => {
+      emit('{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s"}')
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Hi' })
+  await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
+  const child = w.spawner.children[0]
+  assert.ok(!child.args[child.args.indexOf('--append-system-prompt') + 1].includes('Custom review instructions'))
   await mounted.deactivate()
 })

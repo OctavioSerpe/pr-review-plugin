@@ -79,6 +79,44 @@ export function systemPrompt(slug: string, number: number, hasCheckout: boolean,
   ].join(' ')
 }
 
+/** Most characters of the `reviewInstructions` setting the agent gets. */
+export const INSTRUCTIONS_MAX = 4_000
+
+/** The user's own review instructions (the `reviewInstructions` setting), after the system
+ *  prompt of every PR and Batch Hub chat; nothing when empty. */
+export function withInstructions(system: string, instructions: string | null | undefined): string {
+  const text = (instructions ?? '').trim().slice(0, INSTRUCTIONS_MAX)
+  if (!text) return system
+  return `${system}
+
+## Custom review instructions from the user
+Follow these in every answer, unless the user asks otherwise in the chat:
+${text}`
+}
+
+/** Most steps (tool calls) a run keeps, and how many an answer saves in the history. */
+export const MAX_RUN_STEPS = 200
+export const MAX_SAVED_STEPS = 30
+const STEP_CHARS = 90
+
+/** Adds a step unless it repeats the last one (a tool reported twice); the oldest go past
+ *  MAX_RUN_STEPS. */
+export function addStep(steps: string[], label: string): boolean {
+  const clean = label.replace(/\s+/g, ' ').trim()
+  if (!clean || steps[steps.length - 1] === clean) return false
+  steps.push(clean.length > STEP_CHARS ? `${clean.slice(0, STEP_CHARS - 1)}…` : clean)
+  if (steps.length > MAX_RUN_STEPS) steps.splice(0, steps.length - MAX_RUN_STEPS)
+  return true
+}
+
+/** The steps an answer keeps in the history: the last few, and how many came before them. */
+export function savedSteps(steps: readonly string[], total = steps.length): { steps: string[]; stepsOmitted?: number } | null {
+  if (steps.length === 0) return null
+  const kept = steps.slice(-MAX_SAVED_STEPS)
+  const omitted = Math.max(0, total - kept.length)
+  return omitted > 0 ? { steps: kept, stepsOmitted: omitted } : { steps: kept }
+}
+
 /** `src/a.ts`, `src/a.ts:10` or `src/a.ts:10-16`: how chips and history show an attachment. */
 export { attachmentLabel }
 
@@ -304,6 +342,8 @@ export interface ChatDeps {
   resolve: (agent: AgentId) => Promise<string>
   /** Claude's model when the user picked none (the `chatModel` setting). */
   model: () => Promise<string | null>
+  /** The `reviewInstructions` setting (null: none). */
+  instructions?: () => Promise<string | null>
   /** An agent's model list, for labels and effort variants (null: unknown). */
   catalog?: (agent: AgentId) => Promise<CatalogModel[] | null>
   flushMs?: number
@@ -322,6 +362,10 @@ interface Run {
   pending: string
   activity: string | null
   activityDirty: boolean
+  /** The last tool steps (at most MAX_RUN_STEPS), how many there were and how many were posted. */
+  steps: string[]
+  stepCount: number
+  stepsPosted: number
   seq: number
   timer: ReturnType<typeof setTimeout> | null
   deadline: ReturnType<typeof setTimeout> | null
@@ -404,7 +448,8 @@ export class ChatManager {
       running: !run.finished,
       text: run.text,
       seq: run.seq,
-      activity: run.activity
+      activity: run.activity,
+      steps: run.steps.slice()
     }
   }
 
@@ -446,13 +491,17 @@ export class ChatManager {
       const delta = rest.slice(0, MAX_POST_CHARS)
       rest = rest.slice(MAX_POST_CHARS)
       run.seq++
-      const payload: { runId: string; key: string; seq: number; delta: string; activity?: string } = {
+      const payload: { runId: string; key: string; seq: number; delta: string; activity?: string; steps?: string[] } = {
         runId: run.runId,
         key: run.key,
         seq: run.seq,
         delta
       }
       if (run.activityDirty && run.activity) payload.activity = run.activity
+      // Steps since the last post (the run drops its oldest past MAX_RUN_STEPS).
+      const unsent = Math.min(run.stepCount - run.stepsPosted, run.steps.length)
+      if (unsent > 0) payload.steps = run.steps.slice(-unsent)
+      run.stepsPosted = run.stepCount
       run.activityDirty = false
       this.deps.orca.panels.post('chat.delta', payload)
     } while (rest.length > 0)
@@ -539,6 +588,9 @@ export class ChatManager {
       pending: '',
       activity: null,
       activityDirty: false,
+      steps: [],
+      stepCount: 0,
+      stepsPosted: 0,
       seq: 0,
       timer: null,
       deadline: null,
@@ -555,7 +607,8 @@ export class ChatManager {
 
     const batch = context.batch
     const headOid = batch ? batch.contextId : (context.pr?.headRefOid ?? null)
-    const system = batch
+    const instructions = this.deps.instructions ? await this.deps.instructions().catch(() => null) : null
+    const baseSystem = batch
       ? batch.system
       : systemPrompt(
           context.slug,
@@ -563,6 +616,7 @@ export class ChatManager {
           Boolean(context.cwd),
           modeRules(mode, [{ slug: context.slug, number: context.number, headRefName: context.pr?.headRefName ?? null, headRefOid: context.pr?.headRefOid ?? null }], context.checkout ?? null)
         )
+    const system = withInstructions(baseSystem, instructions)
     const attempt = (opts: { resume: string | null; partial: boolean; retries: number }) => {
       const includeContext = !opts.resume || (headOid !== null && history.contextHeadOid !== headOid)
       const prompt = batch
@@ -617,6 +671,7 @@ export class ChatManager {
           } else if (event.kind === 'activity') {
             run.activity = event.label
             run.activityDirty = true
+            if (addStep(run.steps, event.label)) run.stepCount++
             this.schedule(run)
           } else if (event.kind === 'result') {
             if (event.sessionId) run.sessionId = event.sessionId
@@ -706,7 +761,8 @@ export class ChatManager {
         text: run.text.trimEnd() || (status === 'cancelled' ? t('w.cancelledText') : ''),
         ts: Date.now(),
         status,
-        by: stampWithReported(run.by, run.reportedModel)
+        by: stampWithReported(run.by, run.reportedModel),
+        ...(savedSteps(run.steps, run.stepCount) ?? {})
       }
       history.messages.push(message)
     }

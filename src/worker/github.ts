@@ -1,5 +1,6 @@
 // GitHub through the authenticated `gh` CLI: list, detail, diff, threads and review actions.
 // Request bodies go to `gh api --input -` on stdin, so no text is ever parsed as a flag.
+import { commentApiPath, issueCommentDatabaseId, type CommentKind } from '../shared/comments.ts'
 import type {
   DiffSide,
   InlineCommentInput,
@@ -389,6 +390,7 @@ export class GitHub {
     const comments = ((raw.comments as Record<string, unknown>[] | undefined) ?? []).map(
       (c): IssueComment => ({
         id: str(c.id),
+        databaseId: issueCommentDatabaseId(str(c.url)),
         author: login(c.author as Author),
         body: str(c.body),
         createdAt: str(c.createdAt),
@@ -591,6 +593,45 @@ export class GitHub {
     const data = await this.graphql<Out>(ref, REPLY_MUTATION, { threadId, body })
     const comment = data.addPullRequestReviewThreadReply?.comment
     return comment ? toThreadComment(comment) : null
+  }
+
+  /** `gh run view --log-failed` of a GitHub Actions job (or of the whole run). */
+  async failedLog(ref: RepoRef, runId: number, jobId: number | null, signal?: AbortSignal): Promise<string> {
+    const args = ['run', 'view', String(runId), '--repo', repoSlug(ref), ...(jobId ? ['--job', String(jobId)] : []), '--log-failed']
+    return this.gh(args, { signal, timeoutMs: 120_000 })
+  }
+
+  /** A check run's report and its annotations. */
+  async checkRun(ref: RepoRef, id: number, signal?: AbortSignal): Promise<{ run: Record<string, unknown>; annotations: unknown }> {
+    const base = `repos/${ref.owner}/${ref.repo}/check-runs/${id}`
+    const [run, annotations] = await Promise.all([
+      this.ghJson<Record<string, unknown>>([...this.apiArgs(ref), base], { signal, timeoutMs: 30_000 }),
+      this.ghJson<unknown>([...this.apiArgs(ref), `${base}/annotations?per_page=50`], { signal, timeoutMs: 30_000 }).catch(() => [])
+    ])
+    return { run, annotations }
+  }
+
+  /** Who wrote a comment (to refuse editing anyone else's). */
+  async commentAuthor(ref: RepoRef, kind: CommentKind, id: number): Promise<string> {
+    const out = await this.gh([...this.apiArgs(ref), commentApiPath(ref.owner, ref.repo, kind, id), '--jq', '.user.login'], { timeoutMs: 20_000 })
+    return out.trim()
+  }
+
+  async editComment(ref: RepoRef, kind: CommentKind, id: number, body: string): Promise<string> {
+    const out = await this.ghJson<{ body?: string }>(
+      [...this.apiArgs(ref), '--method', 'PATCH', commentApiPath(ref.owner, ref.repo, kind, id), '--input', '-'],
+      { input: JSON.stringify({ body }) }
+    )
+    return typeof out.body === 'string' ? out.body : body
+  }
+
+  async deleteComment(ref: RepoRef, kind: CommentKind, id: number): Promise<void> {
+    await this.gh([...this.apiArgs(ref), '--method', 'DELETE', commentApiPath(ref.owner, ref.repo, kind, id)])
+  }
+
+  /** Draft (`gh pr ready --undo`) or ready for review (`gh pr ready`). */
+  async setDraft(ref: RepoRef, number: number, draft: boolean): Promise<void> {
+    await this.gh(['pr', 'ready', String(number), '--repo', repoSlug(ref), ...(draft ? ['--undo'] : [])], { timeoutMs: 60_000 })
   }
 
   async setResolved(ref: RepoRef, threadId: string, resolved: boolean): Promise<boolean> {

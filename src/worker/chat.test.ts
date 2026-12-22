@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { activityLabel, attachmentLabel, buildPrompt, conversationRecap, createStreamParser, systemPrompt } from './chat.ts'
+import { activityLabel, addStep, attachmentLabel, buildPrompt, conversationRecap, createStreamParser, INSTRUCTIONS_MAX, MAX_RUN_STEPS, MAX_SAVED_STEPS, savedSteps, systemPrompt, withInstructions } from './chat.ts'
 import { attachmentShortLabel } from '../shared/attach.ts'
 import { summarizeChecks } from './checks.ts'
 import { setLang } from '../shared/i18n.ts'
@@ -144,4 +144,53 @@ test('the recap keeps the newest messages within budget, oldest first, naming wh
   assert.ok(tight.includes('Respuesta corta') && !tight.includes('Primera pregunta'))
   assert.ok(tight.includes('earlier messages left out'))
   assert.equal(conversationRecap([]), '')
+})
+
+test('tool steps: editing and writing files read as such', () => {
+  setLang('en')
+  assert.equal(activityLabel('Edit', { file_path: '/x/src/b.ts' }), 'Editing b.ts')
+  assert.equal(activityLabel('MultiEdit', { file_path: '/x/src/c.ts' }), 'Editing c.ts')
+  assert.equal(activityLabel('Write', { file_path: '/x/README.md' }), 'Writing README.md')
+  assert.equal(activityLabel('TodoWrite', {}), 'Updating the plan')
+  setLang('es')
+  assert.equal(activityLabel('Edit', { file_path: '/x/src/b.ts' }), 'Editando b.ts')
+  setLang('en')
+})
+
+test('steps: a repeat is not a new step; long ones are cut; the run keeps the last ones', () => {
+  const steps: string[] = []
+  assert.equal(addStep(steps, 'Reading a.ts'), true)
+  assert.equal(addStep(steps, 'Reading a.ts'), false)
+  assert.equal(addStep(steps, '  '), false)
+  assert.equal(addStep(steps, `Running ${'x'.repeat(200)}`), true)
+  assert.equal(steps.length, 2)
+  assert.ok(steps[1].length <= 90 && steps[1].endsWith('…'))
+  const many: string[] = []
+  for (let i = 0; i < MAX_RUN_STEPS + 10; i++) addStep(many, `step ${i}`)
+  assert.equal(many.length, MAX_RUN_STEPS)
+  assert.equal(many[0], 'step 10')
+})
+
+test('the history keeps the last steps of an answer and how many came before', () => {
+  assert.equal(savedSteps([]), null)
+  assert.deepEqual(savedSteps(['a', 'b']), { steps: ['a', 'b'] })
+  const long = Array.from({ length: 50 }, (_, i) => `s${i}`)
+  const saved = savedSteps(long)
+  assert.equal(saved?.steps.length, MAX_SAVED_STEPS)
+  assert.equal(saved?.steps[0], 's20')
+  assert.equal(saved?.stepsOmitted, 20)
+  // The run already dropped its oldest: the total still counts them.
+  assert.equal(savedSteps(long, 250)?.stepsOmitted, 220)
+})
+
+test('reviewInstructions: appended as their own section, trimmed and capped; nothing when empty', () => {
+  const base = systemPrompt('octo/demo', 7, true)
+  assert.equal(withInstructions(base, ''), base)
+  assert.equal(withInstructions(base, '   '), base)
+  assert.equal(withInstructions(base, null), base)
+  const out = withInstructions(base, '  Reply in Spanish.\nCheck migrations.  ')
+  assert.ok(out.startsWith(base))
+  assert.ok(out.endsWith('\n\n## Custom review instructions from the user\nFollow these in every answer, unless the user asks otherwise in the chat:\nReply in Spanish.\nCheck migrations.'))
+  const huge = withInstructions(base, 'y'.repeat(INSTRUCTIONS_MAX + 500))
+  assert.equal(huge.length - base.length, withInstructions(base, 'y'.repeat(INSTRUCTIONS_MAX)).length - base.length)
 })
