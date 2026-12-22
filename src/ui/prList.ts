@@ -605,7 +605,7 @@ export class PanelApp {
           { class: 'pr-badges' },
           pr.isDraft && pr.state === 'OPEN' ? h('span', { class: 'badge' }, t('common.draft')) : null,
           checksBadge(pr.checks),
-          reviewBadge(pr.reviewDecision),
+          reviewBadge(pr),
           h('span', { class: 'badge', style: 'gap:5px' }, h('span', { class: 'adds' }, `+${pr.additions}`), h('span', { class: 'dels' }, `−${pr.deletions}`))
         )
       ),

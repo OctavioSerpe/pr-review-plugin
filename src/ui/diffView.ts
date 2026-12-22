@@ -17,7 +17,8 @@ import type {
 import { parsePatch, type DiffHunk, type DiffLine } from '../shared/diff.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { wordAt } from '../shared/symbols.ts'
-import { autosize, h, icon } from './dom.ts'
+import { autosize, h, icon, submitHint, submitKbd } from './dom.ts'
+import { isSubmitKey } from './keys.ts'
 import { languageFor, renderTokens, tokenizeLines, type Token } from './highlight.ts'
 import { imageCompare, type ImagePane, type ImageSide } from './images.ts'
 import {
@@ -329,12 +330,13 @@ export function threadElement(
           }
         }
       },
-      t('dv.reply')
+      t('dv.reply'),
+      submitHint()
     )
     ta.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (isSubmitKey(e)) {
         e.preventDefault()
-        send.click()
+        if (!send.disabled) send.click()
       } else if (e.key === 'Escape') {
         ui.setReplyOpen(false)
         ui.onChanged()
@@ -347,7 +349,7 @@ export function threadElement(
       h(
         'div',
         { class: 'composer-foot' },
-        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), t('dv.toSend')),
+        h('span', { class: 'xs muted grow' }, submitKbd(), t('dv.toSend')),
         h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { ui.setReplyOpen(false); ui.onChanged() } }, t('common.cancel')),
         send
       )
@@ -930,7 +932,8 @@ export class FileDiff {
           this.host.addPending(c)
         }
       },
-      t('dv.addToReview')
+      t('dv.addToReview'),
+      submitHint()
     )
     const now = h(
       'button',
@@ -955,9 +958,9 @@ export class FileDiff {
       t('dv.commentNow')
     )
     ta.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (isSubmitKey(e)) {
         e.preventDefault()
-        add.click()
+        if (!add.disabled) add.click()
       } else if (e.key === 'Escape') {
         e.preventDefault()
         this.form = null
@@ -1018,7 +1021,7 @@ export class FileDiff {
       h(
         'div',
         { class: 'composer-foot' },
-        h('span', { class: 'xs muted grow' }, h('span', { class: 'kbd' }, '⌘↵'), t('dv.addsToReview'), h('span', { class: 'kbd' }, 'Esc'), t('dv.cancels')),
+        h('span', { class: 'xs muted grow' }, submitKbd(), t('dv.addsToReview'), h('span', { class: 'kbd' }, 'Esc'), t('dv.cancels')),
         h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.form = null; this.render() } }, t('common.cancel')),
         now,
         add

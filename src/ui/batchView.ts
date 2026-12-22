@@ -710,7 +710,7 @@ export class BatchView {
         h('div', { class: 'bh-meta' }, avatar(pr.author, 14), h('span', null, pr.author), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted', title: pr.updatedAt }, relTime(pr.updatedAt)))
       ),
       // An open PR needs no state badge: the row icon already shows it.
-      h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, tag(reviewBadge(pr.reviewDecision), 'bh-review')),
+      h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, tag(reviewBadge(pr), 'bh-review')),
       stat(pr.additions, pr.deletions),
       this.actions(p)
     )

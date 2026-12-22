@@ -336,6 +336,9 @@ a { color: var(--primary); }
 .checkbox { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 12px; color: var(--muted-fg); flex-wrap: wrap; }
 .checkbox input, .menu-item input { margin: 0; accent-color: var(--primary); }
 .kbd { font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted-fg); background: var(--bg); }
+.btn-kbd { margin-left: 2px; font-family: var(--mono); font-size: 10.5px; font-weight: 450; opacity: .72; letter-spacing: .02em; }
+.badge-who-wrap { display: inline-flex; min-width: 0; white-space: pre; font-weight: 450; opacity: .92; }
+.badge-who { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--muted-fg); font-size: 11px; line-height: 16px; text-align: center; font-weight: 500; }
 .count.on-primary { background: rgba(255,255,255,.22); color: inherit; }
 

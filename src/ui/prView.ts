@@ -13,17 +13,21 @@ import type {
   PendingComment,
   PrCommit,
   PrDetail,
+  PrSummary,
   ReviewEvent,
+  Reviewer,
   ReviewThread,
   ThreadComment
 } from '../protocol.ts'
+import { reviewBadgeInfo, reviewPeople } from '../shared/approvals.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { ChatView } from './chatView.ts'
 import { DefinitionView } from './definitionView.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
-import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, type Child } from './dom.ts'
+import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
+import { isSubmitKey } from './keys.ts'
 import { renderMarkdown } from './markdown.ts'
 import {
   MERGE_LABELS,
@@ -116,11 +120,29 @@ export function checksBadge(checks: ChecksSummary, onClick?: () => void): HTMLEl
   )
 }
 
-export function reviewBadge(decision: string): HTMLElement | null {
-  if (decision === 'APPROVED') return h('span', { class: 'badge tone-success' }, icon('check', 11), t('pr.approved'))
-  if (decision === 'CHANGES_REQUESTED') return h('span', { class: 'badge tone-failure' }, icon('review', 11), t('pr.changesRequested'))
-  if (decision === 'REVIEW_REQUIRED') return h('span', { class: 'badge tone-pending' }, icon('eye', 11), t('pr.reviewRequired'))
-  return null
+/** The review badge with who decided it: `✓ Approved · nico +1`, the full list in the tooltip. */
+export function reviewBadge(pr: Pick<PrSummary, 'reviewDecision' | 'approvedBy' | 'changesRequestedBy'> & { reviewers?: Reviewer[] }): HTMLElement | null {
+  const people = pr.reviewers ? reviewPeople(pr.reviewers) : { approvedBy: pr.approvedBy, changesRequestedBy: pr.changesRequestedBy }
+  const info = reviewBadgeInfo(pr.reviewDecision, people)
+  if (!info) return null
+  const look = {
+    approved: { tone: 'tone-success', ic: 'check', label: t('pr.approved') },
+    changes: { tone: 'tone-failure', ic: 'review', label: t('pr.changesRequested') },
+    required: { tone: 'tone-pending', ic: 'eye', label: t('pr.reviewRequired') }
+  }[info.kind]
+  return h(
+    'span',
+    { class: `badge review-badge ${look.tone}`, title: info.title },
+    icon(look.ic, 11),
+    look.label,
+    info.who ? whoEl(info.who) : null
+  )
+}
+
+/** `· nico +1`: a long login is cut, the `+N` always shows. */
+function whoEl(who: string): HTMLElement {
+  const m = /^(.*?)( \+\d+)?$/.exec(who)
+  return h('span', { class: 'badge-who-wrap' }, h('span', { class: 'badge-who' }, `· ${m?.[1] ?? who}`), m?.[2] ? h('span', { class: 'badge-more' }, m[2]) : null)
 }
 
 export function diffBar(add: number, del: number): HTMLElement {
@@ -1005,6 +1027,7 @@ export class PrView {
             : h('span', { class: 'c-red' }, this.error ?? `${o.repo}#${o.number}`)
       ),
       pr ? stat(pr.additions, pr.deletions) : null,
+      pr && pr.state === 'OPEN' ? reviewBadge(pr) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       copyBtn,
@@ -1123,7 +1146,7 @@ export class PrView {
         void save(PREFS_KEY, this.prefs)
       }
     })
-    const go = h('button', { class: 'btn btn-sm btn-merge', onClick: () => void this.doMerge(go) }, icon('merged', 13), t('pr.confirmMerge', { method: MERGE_LABELS[f.method].toLowerCase() }))
+    const go = h('button', { class: 'btn btn-sm btn-merge', onClick: () => void this.doMerge(go) }, icon('merged', 13), t('pr.confirmMerge', { method: MERGE_LABELS[f.method].toLowerCase() }), submitHint()) as HTMLButtonElement
     const n = pr.commits.length
     const branch = branchState(pr)
     if (!rebase)
@@ -1133,7 +1156,7 @@ export class PrView {
         subject.setSelectionRange(0, 0)
         subject.scrollLeft = 0
       })
-    return h(
+    const pop = h(
       'div',
       { class: 'pop merge-pop' },
       h('h4', null, MERGE_LABELS[f.method]),
@@ -1162,6 +1185,9 @@ export class PrView {
         go
       )
     )
+    // ⌘↵ / Ctrl+↵ from the title, the message or anywhere in the popover merges; Esc closes it.
+    submitOnModEnter(pop, go)
+    return pop
   }
 
   private reviewControl(): HTMLElement {
@@ -1210,9 +1236,9 @@ export class PrView {
         icon(ic, 14),
         h('div', null, h('div', { class: 'radio-title' }, title), h('div', { class: 'desc' }, desc))
       )
-    const submit = h('button', { class: 'btn btn-primary btn-sm', onClick: () => void this.submitReview(submit) }, t('review.submit'))
+    const submit = h('button', { class: 'btn btn-primary btn-sm', onClick: () => void this.submitReview(submit) }, t('review.submit'), submitHint()) as HTMLButtonElement
     requestAnimationFrame(() => ta.isConnected && ta.focus())
-    return h(
+    const pop = h(
       'div',
       { class: 'pop review-pop' },
       h('h4', null, t('review.finish')),
@@ -1257,6 +1283,9 @@ export class PrView {
         submit
       )
     )
+    // ⌘↵ / Ctrl+↵ from the text or a choice submits the review; Esc closes the popover.
+    submitOnModEnter(pop, submit)
+    return pop
   }
 
   // ------------------------------------------------------------------ main
@@ -1491,12 +1520,16 @@ export class PrView {
     })
     ta.addEventListener('focus', () => (this.lastComposer = ta))
     ta.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (isSubmitKey(e)) {
         e.preventDefault()
-        send.click()
+        if (!send.disabled) send.click()
+      } else if (e.key === 'Escape') {
+        // Esc leaves the box and keeps the draft.
+        e.preventDefault()
+        ta.blur()
       }
     })
-    const send = h('button', { class: 'btn btn-primary btn-sm', disabled: !this.convDraft.trim(), onClick: () => void this.postComment(send, ta) }, t('composer.comment'))
+    const send = h('button', { class: 'btn btn-primary btn-sm', disabled: !this.convDraft.trim(), onClick: () => void this.postComment(send, ta) }, t('composer.comment'), submitHint()) as HTMLButtonElement
     const previewBtn = h(
       'button',
       {
@@ -1529,7 +1562,7 @@ export class PrView {
         h(
           'div',
           { class: 'composer-foot' },
-          h('span', { class: 'xs muted grow' }, t('composer.hint'), h('span', { class: 'kbd' }, '⌘↵'), t('composer.hintSend')),
+          h('span', { class: 'xs muted grow' }, t('composer.hint'), submitKbd(), t('composer.hintSend')),
           previewBtn,
           send
         )
@@ -1578,7 +1611,7 @@ export class PrView {
       h(
         'div',
         { class: 'rail-inner' },
-        h('div', { class: 'rail-section' }, h('div', { class: 'rail-h' }, 'Status'), h('div', { class: 'rail-row' }, stateBadge(pr), pr.state === 'OPEN' && pr.reviewDecision ? reviewBadge(pr.reviewDecision) : null)),
+        h('div', { class: 'rail-section' }, h('div', { class: 'rail-h' }, 'Status'), h('div', { class: 'rail-row' }, stateBadge(pr), pr.state === 'OPEN' ? reviewBadge(pr) : null)),
         h(
           'div',
           { class: 'rail-section' },

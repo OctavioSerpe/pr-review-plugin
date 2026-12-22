@@ -159,7 +159,16 @@ const LIST_JSON = JSON.stringify([
     additions: 10,
     deletions: 2,
     updatedAt: '2026-12-01T00:00:00Z',
-    url: 'https://github.com/octo/demo/pull/7'
+    url: 'https://github.com/octo/demo/pull/7',
+    latestReviews: [
+      { author: { login: 'nico' }, state: 'APPROVED' },
+      { author: { login: 'alice' }, state: 'COMMENTED' },
+      { author: { login: 'sol' }, state: 'CHANGES_REQUESTED' },
+      { author: { login: 'agustin' }, state: 'APPROVED' },
+      { author: { login: 'lu' }, state: 'APPROVED' }
+    ],
+    // lu's review was asked for again: it is pending, not an approval any more.
+    reviewRequests: [{ __typename: 'User', login: 'lu' }]
   }
 ])
 
@@ -250,6 +259,9 @@ test('pr.list runs gh pr list and summarizes checks', async () => {
   assert.equal(pr.author, 'alice')
   assert.deepEqual(pr.checks, { state: 'failure', total: 3, passed: 1, failed: 1, pending: 1, skipped: 0 })
   assert.equal(pr.reviewDecision, 'REVIEW_REQUIRED')
+  assert.ok(LIST_FIELDS.split(',').includes('latestReviews') && LIST_FIELDS.split(',').includes('reviewRequests'))
+  assert.deepEqual(pr.approvedBy, ['agustin', 'nico'], 'who approved, for the list badge')
+  assert.deepEqual(pr.changesRequestedBy, ['sol'])
   assert.deepEqual(mounted.refusals, [])
   await mounted.deactivate()
 })

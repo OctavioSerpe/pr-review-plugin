@@ -32,7 +32,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 - **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
 - **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
-- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, review decision and `+additions −deletions`. In a narrow tab the less important badges hide first. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
+- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, review decision with who decided it (`✓ Approved · nico +1`, the full list in the tooltip) and `+additions −deletions`. In a narrow tab the less important badges hide first. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
 - **Row buttons** (on hover): open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
 - **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
@@ -120,6 +120,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place, private GitHub attachments (`github.com/user-attachments/...`) included. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
 - Click a commit to open its diff, or expand it to read the full message.
 - A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
+- **Who approved, at a glance.** The review badge names who decided it: `✓ Approved · nico +1` or `Changes requested · sol`, with `Approved by @nico, @agustin` in the tooltip. It shows in the PR header (on Overview and on Diff), the side rail, the PR list in the sidebar and the Batch Hub rows. A review that was asked for again no longer counts. When the repository requires no review, GitHub reports no decision; the badge then follows the reviews themselves.
 - Changed files grouped as implementation, tests and docs.
 
 ## Native Dark, Light & Auto Theme
@@ -167,8 +168,9 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 | ⌘/Ctrl + V in the chat input | Attach a copied screenshot or file (copied text pastes as text) |
 | ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
 | Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
-| ⌘/Ctrl + Enter | Add an inline comment to your review, or send a reply |
-| Esc | Close a popover, the image lightbox or the definition tab on screen, or cancel an inline comment |
+| ⌘/Ctrl + Enter | Send the form you are in: submit the review (Comment, Approve or Request changes), post an Overview comment, add an inline comment to your review, send a reply, or confirm a merge (Squash, Merge or Rebase) from its title or message. Each submit button shows the hint: `⌘↵` on macOS, `Ctrl↵` elsewhere |
+| ↵ in the chat while the agent answers | Queue the message (see the queue above) |
+| Esc | Close a popover, the image lightbox or the definition tab on screen, cancel an inline comment or a reply, or leave the Overview comment box (the draft stays) |
 
 ## How It Works (Local & Private)
 

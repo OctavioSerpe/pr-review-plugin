@@ -67,6 +67,10 @@ export interface PrSummary {
   state: PrState
   /** `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or '' */
   reviewDecision: string
+  /** Logins whose latest review approves (absent: not loaded). */
+  approvedBy?: string[]
+  /** Logins whose latest review asks for changes. */
+  changesRequestedBy?: string[]
   checks: ChecksSummary
   additions: number
   deletions: number

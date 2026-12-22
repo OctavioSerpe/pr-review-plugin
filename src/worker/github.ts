@@ -35,7 +35,9 @@ export const LIST_FIELDS = [
   'additions',
   'deletions',
   'updatedAt',
-  'url'
+  'url',
+  'latestReviews',
+  'reviewRequests'
 ].join(',')
 
 export const VIEW_FIELDS = [
@@ -132,6 +134,7 @@ export function toSummary(raw: RawPr, withCheckItems = false): PrSummary {
     isDraft: Boolean(raw.isDraft),
     state: prState(raw.state),
     reviewDecision: str(raw.reviewDecision),
+    ...reviewedBy(raw, login(author)),
     checks: summarizeChecks(raw.statusCheckRollup, withCheckItems),
     additions: num(raw.additions),
     deletions: num(raw.deletions),
@@ -190,6 +193,17 @@ export function restComment(c: InlineCommentInput): Record<string, unknown> {
 const REVIEW_STATES: ReviewerState[] = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']
 
 /** Requested reviewers (pending) merged with everyone's latest review. */
+/** Who approved and who asked for changes, by their latest review (a re-requested review is
+ *  pending again); absent when the PR came without its reviews. */
+function reviewedBy(raw: RawPr, author: string): { approvedBy?: string[]; changesRequestedBy?: string[] } {
+  if (!Array.isArray(raw.latestReviews)) return {}
+  const users = toReviewers(raw.reviewRequests, raw.latestReviews, author).filter((r) => r.kind === 'user')
+  return {
+    approvedBy: users.filter((r) => r.state === 'APPROVED').map((r) => r.login),
+    changesRequestedBy: users.filter((r) => r.state === 'CHANGES_REQUESTED').map((r) => r.login)
+  }
+}
+
 export function toReviewers(requests: unknown, latest: unknown, author: string): Reviewer[] {
   const out = new Map<string, Reviewer>()
   for (const r of (Array.isArray(latest) ? latest : []) as Record<string, unknown>[]) {

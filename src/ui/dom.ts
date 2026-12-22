@@ -1,6 +1,7 @@
 // Tiny DOM helpers for the panel and editor frames (no framework, no network).
 import { dateLocale } from '../shared/i18n.ts'
 import { fileIconSvg, fileKind } from './fileIcons.ts'
+import { isSubmitKey, submitKeyLabel } from './keys.ts'
 
 export type Child = Node | string | number | null | undefined | false | Child[]
 type Handler = (event: any) => void
@@ -211,6 +212,26 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
 }
 
 /** Grows a textarea with its content, up to `max` px. */
+/** The ⌘↵ / Ctrl↵ hint inside a submit button. */
+export function submitHint(): HTMLElement {
+  return h('span', { class: 'btn-kbd', 'aria-hidden': 'true' }, submitKeyLabel())
+}
+
+/** The same key as a `.kbd` for a composer's footer line. */
+export function submitKbd(): HTMLElement {
+  return h('span', { class: 'kbd' }, submitKeyLabel())
+}
+
+/** ⌘↵ / Ctrl+↵ anywhere inside `scope` clicks `button`, unless it is disabled. */
+export function submitOnModEnter(scope: HTMLElement, button: HTMLButtonElement): void {
+  scope.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (!isSubmitKey(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!button.disabled) button.click()
+  })
+}
+
 export function autosize(el: HTMLTextAreaElement, max = 320): void {
   const fit = () => {
     el.style.height = 'auto'
