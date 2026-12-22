@@ -403,7 +403,7 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .toast-error .icon:first-child { color: var(--red); }
 /* Floating surfaces slide in but never fade: a first frame (or a screenshot) is never see-through. */
 @keyframes pop-in { from { transform: translateY(4px); } to { transform: none; } }
-@media (prefers-reduced-motion: reduce) { .pop, .ap-pop, .mention-menu, .toast { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .pop, .ap-pop, .mode-pop, .mention-menu, .toast { animation: none !important; } }
 .empty { padding: 32px 16px; text-align: center; color: var(--muted-fg); }
 .empty .icon { color: var(--muted-fg); margin-bottom: 6px; }
 .error-box { margin: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 7%, var(--bg)); border-radius: 8px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
@@ -940,12 +940,29 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-t-chev { color: var(--muted-fg); opacity: .65; flex: none; margin-left: -1px; transition: transform .15s; }
 .ap-trigger.open .ap-t-chev { transform: rotate(180deg); }
 
-/* Read-only / Allow edits: quiet while read-only, a warm tint once the agent may change things. */
-.mode-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; margin-left: 2px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted-fg); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; transition: background-color .12s, border-color .12s, color .12s; }
-.mode-btn:hover { background: var(--surface-2); color: var(--fg); }
+/* Read-only / Allow edits: a quiet trigger while read-only, a warm tint once the agent may change
+   things. Its menu opens upward above the chat box (like the agent picker): opaque, compact. */
+.mode-picker { position: relative; flex: none; display: flex; align-items: center; }
+.mode-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 6px 0 7px; margin-left: 2px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted-fg); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; transition: background-color .12s, border-color .12s, color .12s; }
+.mode-btn:hover, .mode-btn.open { background: var(--surface-2); color: var(--fg); }
+.mode-btn.open { border-color: var(--line); }
 .mode-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .mode-btn.edit { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 11%, transparent); border-color: color-mix(in srgb, var(--yellow) 30%, transparent); }
-.mode-btn.edit:hover { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); }
+.mode-btn.edit:hover, .mode-btn.edit.open { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); }
+.mode-chev { opacity: .6; transition: transform .15s; }
+.mode-btn.open .mode-chev { transform: rotate(180deg); }
+.mode-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 1000; isolation: isolate; opacity: 1; width: 272px; max-width: calc(100vw - 16px); display: flex; flex-direction: column; gap: 1px; padding: 4px; background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); white-space: normal; animation: pop-in .12s ease-out; }
+.mode-pop[hidden] { display: none; }
+.chat-foot:has(.mode-pop:not([hidden])) .chips.quick { visibility: hidden; }
+.mode-row { display: flex; align-items: flex-start; gap: 9px; padding: 7px 8px; border-radius: 7px; cursor: pointer; user-select: none; transition: background-color .08s; }
+.mode-row.active { background: var(--ap-hover); }
+.mode-row-ico { flex: none; display: inline-flex; margin-top: 1px; color: var(--muted-fg); }
+.mode-row.edit .mode-row-ico { color: var(--yellow); }
+.mode-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mode-row-title { font-size: 12.5px; font-weight: 550; line-height: 16px; }
+.mode-row-sub { font-size: 11.5px; line-height: 15px; color: var(--muted-fg); }
+.mode-row-check { width: 16px; flex: none; display: inline-flex; justify-content: center; margin-top: 1px; color: var(--fg); }
+.mode-note { padding: 5px 8px 3px; margin-top: 2px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted-fg); }
 .msg-mode { display: inline-flex; align-items: center; color: var(--yellow); margin-left: -1px; }
 
 /* The picker sits above the input box (and the quick chips over it): its own stacking layer,
