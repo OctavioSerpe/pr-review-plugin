@@ -536,7 +536,7 @@ declare module 'orca' {
     /** Models (and their effort levels) an agent offers, asked of its CLI when it can list them. */
     'chat.models': {
       input: { agent: AgentId; refresh?: boolean }
-      output: { agent: AgentId; models: AgentModel[]; efforts: string[]; source: 'cli' | 'builtin'; error?: string }
+      output: { agent: AgentId; models: AgentModel[]; efforts: string[]; source: 'cli' | 'cache' | 'builtin'; error?: string }
     }
     'chat.cancel': { input: { runId: string }; output: { ok: boolean } }
     'chat.status': { input: { runId: string }; output: ChatRunStatus | null }

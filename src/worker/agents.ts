@@ -4,7 +4,9 @@
 //
 //   claude  -p --output-format stream-json --verbose --model <alias|id> --effort <level> --resume <id>
 //           (prompt on stdin; --disallowedTools Edit,Write,NotebookEdit keeps the chat read-only;
-//            attached images: --add-dir <folder> and their paths in the prompt, opened with Read)
+//            attached images: --add-dir <folder> and their paths in the prompt, opened with Read;
+//            models: the SDK `initialize` request on stdin, else Claude Code's catalog cache in
+//            $CLAUDE_CONFIG_DIR|~/.claude/cache/model-catalog, plus the model in settings.json)
 //   codex   exec --json -s read-only --skip-git-repo-check -m <slug> -c model_reasoning_effort="<level>" -
 //           exec resume <thread> --json … -c sandbox_mode="read-only" -   (models: `codex debug models`)
 //           (attached images: -i <path> each, on a new and a resumed thread)
@@ -17,6 +19,9 @@
 //            session id in print mode, so every turn carries the conversation; models:
 //            `devin models list --format json`, effort lives in the model id; attached images:
 //            their paths in the prompt, which it opens on its own)
+import { readdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import type { AgentId, AgentInfo, AgentModel } from '../protocol.ts'
 import type { Runner } from './exec.ts'
 import { createAgyParser, createCodexParser, createStreamParser, createTextParser, type StreamParser } from './streams.ts'
@@ -73,17 +78,143 @@ export interface CatalogModel extends AgentModel {
 // ---------------------------------------------------------------------------------------------
 // catalogs
 
-/** Claude Code has no list command; these ids were each checked with `claude -p --model <id>`
- *  (newest first, as Orca lists them). `--model` also takes the family aliases, which stay valid
- *  as custom ids. */
+/** Claude's fallback list, for when neither the CLI nor its local cache can be read. Each id was
+ *  checked with `claude -p --model <id>` (newest first, as Orca lists them). `--model` also takes
+ *  the family aliases, which stay valid as custom ids. */
 export const CLAUDE_MODELS: CatalogModel[] = [
-  ['claude-opus-5-5', 'Opus 5.5'],
+  ['claude-opus-5-6', 'Opus 5.6'],
   ['claude-fable-5-2', 'Fable 5.2'],
-  ['claude-sonnet-5-5', 'Sonnet 5.5'],
+  ['claude-sonnet-5-6', 'Sonnet 5.6'],
   ['claude-haiku-5-5', 'Haiku 5.5'],
+  ['claude-opus-5-5', 'Opus 5.5'],
+  ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ['claude-fable-5-1', 'Fable 5.1'],
   ['claude-haiku-4-5', 'Haiku 4.5']
 ].map(([id, label]) => ({ id, label, efforts: [...AGENTS.claude.efforts] }))
+
+/** Claude Code has no `models` command, but it answers the Agent SDK's `initialize` control
+ *  request (what the SDK's `supportedModels()` reads) with the models this account can use: one
+ *  line on stdin, no prompt and no API call, and it exits when stdin closes. */
+export const CLAUDE_PROBE_ARGS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence']
+export const CLAUDE_PROBE_INPUT = `${JSON.stringify({ type: 'control_request', request_id: 'pr-review-models', request: { subtype: 'initialize' } })}\n`
+
+/** One Claude model as the CLI or its cache describes it. */
+function claudeModel(id: unknown, label: unknown, efforts: unknown, defaultEffort?: unknown): CatalogModel | null {
+  if (!isModelId(id)) return null
+  const levels = Array.isArray(efforts) ? sortEfforts(efforts.filter(isEffort)) : []
+  const out: CatalogModel = { id, label: typeof label === 'string' && label.trim() ? label.trim() : prettyModel(id), efforts: levels }
+  if (isEffort(defaultEffort) && levels.includes(defaultEffort)) out.defaultEffort = defaultEffort
+  return out
+}
+
+/** The `models` of the `initialize` answer: aliases (`opus`) become the id they resolve to, the
+ *  `default` row is the same model as one of the others, and a model without effort gets none. */
+export function parseClaudeInitModels(stdout: string): CatalogModel[] {
+  for (const line of stdout.split('\n')) {
+    if (!line.includes('"control_response"')) continue
+    let data: { response?: { subtype?: unknown; response?: { models?: unknown } } }
+    try {
+      data = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const models = data.response?.subtype === 'success' ? data.response.response?.models : undefined
+    if (!Array.isArray(models)) continue
+    const out: CatalogModel[] = []
+    for (const m of models as Record<string, unknown>[]) {
+      if (!m || m.value === 'default') continue
+      const id = isModelId(m.resolvedModel) ? m.resolvedModel : m.value
+      const model = claudeModel(id, m.displayName, m.supportsEffort === false ? [] : m.supportedEffortLevels)
+      if (model) out.push(model)
+    }
+    return mergeModels(out)
+  }
+  throw new Error('claude did not list its models')
+}
+
+/** Claude Code's own model catalog cache (`<config>/cache/model-catalog/*-cc.json`): the same
+ *  list, as of the last time Claude Code fetched it. Hidden and deprecated models are left out. */
+export function parseClaudeCatalogCache(json: string): { fetchedAt: number; models: CatalogModel[] } {
+  const data = JSON.parse(json) as { fetchedAt?: unknown; catalog?: { surface?: unknown; config?: { models?: unknown } } }
+  const models = data.catalog?.surface === 'cc' && Array.isArray(data.catalog.config?.models) ? (data.catalog.config.models as Record<string, unknown>[]) : []
+  const out: CatalogModel[] = []
+  for (const m of models) {
+    if (!m || m.disabled === true || m.section === 'deprecated') continue
+    const runtime = (m.runtime ?? {}) as Record<string, unknown>
+    const model = claudeModel(m.id, m.name, runtime.effort_levels, runtime.default_effort)
+    if (model) out.push(model)
+  }
+  return { fetchedAt: Number(data.fetchedAt) || 0, models: mergeModels(out) }
+}
+
+/** The `model` in Claude Code's settings.json when it names one model (not an alias). */
+export function parseClaudeSettingsModel(json: string): CatalogModel | null {
+  const data = JSON.parse(json) as { model?: unknown }
+  const id = typeof data.model === 'string' ? data.model.trim() : ''
+  return /^claude-[a-z]+-\d/.test(id) ? claudeModel(id, prettyModel(id), [...AGENTS.claude.efforts]) : null
+}
+
+/** `claude-haiku-4-5-20251001` and `claude-haiku-4-5` are one model. */
+const modelKey = (id: string) => id.toLowerCase().replace(/-\d{8}$/, '')
+
+/** Lists merged in order of trust: the first time a model shows up wins its place and data. */
+export function mergeModels(...lists: CatalogModel[][]): CatalogModel[] {
+  const seen = new Set<string>()
+  const out: CatalogModel[] = []
+  for (const model of lists.flat()) {
+    const key = modelKey(model.id)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(model)
+  }
+  return out
+}
+
+/** What Claude Code keeps on disk about models: its catalog cache files and its settings. */
+export interface ClaudeLocalFiles {
+  /** Contents of each `cache/model-catalog/*-cc.json`. */
+  catalogs: string[]
+  /** Contents of `settings.json` (null: none). */
+  settings: string | null
+}
+
+/** Claude Code's config folder: `CLAUDE_CONFIG_DIR` when set, else `~/.claude`. */
+export function claudeConfigDir(env: Record<string, string | undefined> = process.env): string {
+  const dir = env.CLAUDE_CONFIG_DIR?.trim()
+  return dir ? dir : path.join(homedir(), '.claude')
+}
+
+/** Reads the model catalog caches and settings.json under a Claude Code config folder (missing
+ *  files are simply absent). */
+export async function readClaudeFiles(dir: string): Promise<ClaudeLocalFiles> {
+  const cacheDir = path.join(dir, 'cache', 'model-catalog')
+  const names = await readdir(cacheDir).catch(() => [] as string[])
+  const catalogs = await Promise.all(
+    names.filter((n) => n.endsWith('-cc.json')).map((n) => readFile(path.join(cacheDir, n), 'utf8').catch(() => ''))
+  )
+  const settings = await readFile(path.join(dir, 'settings.json'), 'utf8').catch(() => null)
+  return { catalogs: catalogs.filter(Boolean), settings }
+}
+
+/** Models from Claude Code's local files: the freshest catalog cache, and the settings' model. */
+export function claudeLocalModels(files: ClaudeLocalFiles): { cached: CatalogModel[]; configured: CatalogModel | null } {
+  let best: { fetchedAt: number; models: CatalogModel[] } | null = null
+  for (const text of files.catalogs) {
+    try {
+      const cache = parseClaudeCatalogCache(text)
+      if (cache.models.length && (!best || cache.fetchedAt > best.fetchedAt)) best = cache
+    } catch {
+      // A half-written or foreign file: skip it.
+    }
+  }
+  let configured: CatalogModel | null = null
+  try {
+    configured = files.settings ? parseClaudeSettingsModel(files.settings) : null
+  } catch {
+    configured = null
+  }
+  return { cached: best?.models ?? [], configured }
+}
 
 /** `codex debug models`: the catalog Codex itself picks from (listed models only, by priority).
  *  `ultra`/`persistent` efforts delegate or keep working for long, so the chat leaves them out. */
@@ -288,13 +419,15 @@ export interface CatalogDeps {
   run: Runner
   /** Finds a binary (settings override for claude). */
   resolve: (agent: AgentId) => Promise<string>
+  /** Claude Code's model cache and settings on disk (absent: not read). */
+  claudeFiles?: () => Promise<ClaudeLocalFiles>
 }
 
 export interface ModelList {
   agent: AgentId
   models: CatalogModel[]
-  /** Where the list came from: the CLI itself, or the plugin's built-in list. */
-  source: 'cli' | 'builtin'
+  /** Where the list came from: the CLI itself, the CLI's cache on disk, or the plugin's own list. */
+  source: 'cli' | 'cache' | 'builtin'
   error?: string
 }
 
@@ -328,8 +461,10 @@ export class Catalogs {
 
   /** The models an agent offers; the cached list when fresh, `[]` plus an error when the CLI fails. */
   async list(agent: AgentId, refresh = false): Promise<ModelList> {
+    // ↻ in the picker: forget the list and ask the CLI again.
+    if (refresh) this.models.delete(agent)
     const hit = this.models.get(agent)
-    if (!refresh && hit && Date.now() - hit.at < MODELS_TTL_MS) return hit.list
+    if (hit && Date.now() - hit.at < MODELS_TTL_MS) return hit.list
     const running = this.pending.get(agent)
     if (running) return running
     const job = this.load(agent).finally(() => this.pending.delete(agent))
@@ -345,8 +480,32 @@ export class Catalogs {
     return this.models.get(agent)?.list.models ?? null
   }
 
+  /** Claude: what the CLI lists, else its cache on disk; then the configured model and the
+   *  built-in list for anything neither has, each model once, the discovered ones on top. */
+  private async loadClaude(): Promise<ModelList> {
+    let listed: CatalogModel[] = []
+    try {
+      const bin = await this.deps.resolve('claude')
+      const { stdout } = await this.deps.run(bin, CLAUDE_PROBE_ARGS, { input: CLAUDE_PROBE_INPUT, timeoutMs: 30_000 })
+      listed = parseClaudeInitModels(stdout)
+    } catch {
+      listed = []
+    }
+    let local: ReturnType<typeof claudeLocalModels> = { cached: [], configured: null }
+    try {
+      if (this.deps.claudeFiles) local = claudeLocalModels(await this.deps.claudeFiles())
+    } catch {
+      // Unreadable config folder: the CLI's list and the built-in one still apply.
+    }
+    // The cache only stands in for the CLI; the model set in settings.json always counts.
+    const discovered = listed.length ? listed : local.cached
+    const source = listed.length ? 'cli' : local.cached.length ? 'cache' : 'builtin'
+    const configured = local.configured ? [local.configured] : []
+    return { agent: 'claude', models: mergeModels(discovered, configured, CLAUDE_MODELS), source }
+  }
+
   private async load(agent: AgentId): Promise<ModelList> {
-    if (agent === 'claude') return { agent, models: CLAUDE_MODELS, source: 'builtin' }
+    if (agent === 'claude') return this.loadClaude()
     try {
       const bin = await this.deps.resolve(agent)
       if (agent === 'codex') {

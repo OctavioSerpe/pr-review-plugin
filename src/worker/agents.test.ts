@@ -1,9 +1,22 @@
 // Agent catalogs, model/effort choice, per-agent argv and the stream parsers, against output
 // captured from the real CLIs (trimmed).
 import { assert, test } from 'orca/testing'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import {
   AGY_READONLY_SETTINGS,
+  CLAUDE_MODELS,
+  CLAUDE_PROBE_ARGS,
+  CLAUDE_PROBE_INPUT,
   Catalogs,
+  claudeConfigDir,
+  claudeLocalModels,
+  mergeModels,
+  parseClaudeCatalogCache,
+  parseClaudeInitModels,
+  parseClaudeSettingsModel,
+  readClaudeFiles,
   agentStampLabel,
   groupVariants,
   isModelId,
@@ -247,10 +260,11 @@ test('catalogs detect installed agents and cache model lists (never a failed one
   assert.ok(agents[3].error?.includes('no está instalado'))
   assert.deepEqual(agents[3].efforts, [])
 
+  // The fake claude lists nothing and there is no cache on disk: the built-in list.
   const claude = await catalogs.list('claude')
   assert.equal(claude.source, 'builtin')
-  assert.deepEqual(claude.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.1', 'Haiku 4.5'])
-  assert.equal(claude.models[0].id, 'claude-opus-5-5')
+  assert.deepEqual(claude.models.map((m) => m.label), ['Opus 5.6', 'Fable 5.2', 'Sonnet 5.6', 'Haiku 5.5', 'Opus 5.5', 'Sonnet 5.5', 'Fable 5.1', 'Haiku 4.5'])
+  assert.equal(claude.models[0].id, 'claude-opus-5-6')
 
   const [a, b] = await Promise.all([catalogs.list('codex'), catalogs.list('codex')])
   assert.equal(a, b, 'concurrent asks share one run')
@@ -291,4 +305,167 @@ test('attached images reach each agent its own way: --add-dir, --image or only t
     const none = planTurn(agent, { ...base, images: { dir: '/tmp/up/2', paths: [] } })
     assert.ok(!none.args.some((a) => a.includes('/tmp/up/2')), `${agent}: no images, no flags`)
   }
+})
+
+// Trimmed from `claude -p --input-format stream-json …` answering the SDK `initialize` request.
+const CLAUDE_INIT = [
+  JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' }),
+  JSON.stringify({
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      request_id: 'pr-review-models',
+      response: {
+        commands: [],
+        account: { email: 'someone@example.com' },
+        models: [
+          { value: 'default', resolvedModel: 'claude-opus-5-7', displayName: 'Default (recommended)', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          { value: 'opus', resolvedModel: 'claude-opus-5-7', displayName: 'Opus 5.7', supportsEffort: true, supportedEffortLevels: ['max', 'low', 'medium', 'high', 'xhigh'] },
+          { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'turbo'] },
+          { value: 'claude-opus-5-6', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6', overflow: true, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] },
+          { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', overflow: true },
+          { value: '--evil', displayName: 'Not a model' }
+        ]
+      }
+    }
+  }),
+  ''
+].join('\n')
+
+const CLAUDE_CACHE = (fetchedAt: number, top: string) =>
+  JSON.stringify({
+    version: 2,
+    fetchedAt,
+    catalog: {
+      surface: 'cc',
+      config: {
+        id: 'cc',
+        models: [
+          { id: top, name: prettyModel(top), section: 'main', runtime: { effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium' } },
+          { id: 'claude-fable-5-2', name: 'Fable 5.2', section: 'main', runtime: { effort_levels: ['low', 'high'] } },
+          { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', section: 'deprecated', disabled: true }
+        ]
+      }
+    }
+  })
+
+test('claude lists its models through the SDK initialize request', () => {
+  assert.deepEqual(CLAUDE_PROBE_ARGS.slice(0, 5), ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'])
+  assert.ok(CLAUDE_PROBE_ARGS.includes('--no-session-persistence'), 'the probe leaves no session behind')
+  assert.deepEqual(JSON.parse(CLAUDE_PROBE_INPUT), { type: 'control_request', request_id: 'pr-review-models', request: { subtype: 'initialize' } })
+
+  const models = parseClaudeInitModels(CLAUDE_INIT)
+  assert.deepEqual(
+    models.map((m) => [m.id, m.label, m.efforts]),
+    [
+      ['claude-opus-5-7', 'Opus 5.7', ['low', 'medium', 'high', 'xhigh', 'max']],
+      ['claude-sonnet-5-6', 'Sonnet 5.6', ['low', 'high']],
+      ['claude-opus-5-6', 'Opus 5.6', ['low', 'medium', 'high', 'max']],
+      ['claude-haiku-4-5-20251001', 'Haiku 4.5', []]
+    ],
+    'aliases resolve to their model, the default row and bad ids drop, unknown efforts drop'
+  )
+  assert.throws(() => parseClaudeInitModels('{"type":"system"}\nnot json\n'), /did not list/)
+})
+
+test('claude model cache and settings on disk', async () => {
+  const cache = parseClaudeCatalogCache(CLAUDE_CACHE(5, 'claude-opus-5-6'))
+  assert.equal(cache.fetchedAt, 5)
+  assert.deepEqual(
+    cache.models.map((m) => [m.id, m.label, m.efforts, m.defaultEffort ?? null]),
+    [
+      ['claude-opus-5-6', 'Opus 5.6', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium'],
+      ['claude-fable-5-2', 'Fable 5.2', ['low', 'high'], null]
+    ],
+    'deprecated and disabled models are left out'
+  )
+  assert.deepEqual(parseClaudeCatalogCache(JSON.stringify({ catalog: { surface: 'ccd', config: { models: [{ id: 'claude-x-1' }] } } })).models, [], 'only the Claude Code surface')
+
+  assert.equal(parseClaudeSettingsModel('{"model":"opus"}'), null, 'an alias is not a model of its own')
+  assert.equal(parseClaudeSettingsModel('{"model":"claude-opus-5-8"}')?.label, 'Opus 5.8')
+  assert.equal(parseClaudeSettingsModel('{}'), null)
+
+  const local = claudeLocalModels({
+    catalogs: [CLAUDE_CACHE(1, 'claude-opus-5-5'), '{broken', CLAUDE_CACHE(9, 'claude-opus-5-6')],
+    settings: '{"model":"claude-opus-5-8"}'
+  })
+  assert.equal(local.cached[0].id, 'claude-opus-5-6', 'the freshest cache wins')
+  assert.equal(local.configured?.id, 'claude-opus-5-8')
+  assert.deepEqual(claudeLocalModels({ catalogs: [], settings: 'nope' }), { cached: [], configured: null })
+
+  assert.equal(claudeConfigDir({ CLAUDE_CONFIG_DIR: '/x/claude' }), '/x/claude')
+  assert.ok(claudeConfigDir({}).endsWith(`${path.sep}.claude`))
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'prr-claude-config-'))
+  try {
+    assert.deepEqual(await readClaudeFiles(dir), { catalogs: [], settings: null }, 'an empty folder reads as nothing')
+    await mkdir(path.join(dir, 'cache', 'model-catalog'), { recursive: true })
+    await writeFile(path.join(dir, 'cache', 'model-catalog', 'org-cc.json'), CLAUDE_CACHE(3, 'claude-opus-5-6'))
+    await writeFile(path.join(dir, 'cache', 'model-catalog', 'org-cc.badges.json'), '{}')
+    await writeFile(path.join(dir, 'cache', 'model-catalog', 'org-ccd.json'), '{}')
+    await writeFile(path.join(dir, 'settings.json'), '{"model":"sonnet"}')
+    const files = await readClaudeFiles(dir)
+    assert.equal(files.catalogs.length, 1, 'only the Claude Code catalog')
+    assert.equal(files.settings, '{"model":"sonnet"}')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('claude models merge CLI, cache, settings and the built-in list, deduplicated, discovered first', async () => {
+  assert.deepEqual(
+    mergeModels([{ id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', efforts: [] }], [{ id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: ['low'] }]).map((m) => m.id),
+    ['claude-haiku-4-5-20251001'],
+    'a dated id and its plain id are one model'
+  )
+
+  let cliWorks = true
+  let probes = 0
+  const disk: { catalogs: string[]; settings: string | null } = { catalogs: [CLAUDE_CACHE(1, 'claude-opus-5-6')], settings: '{"model":"claude-opus-5-8"}' }
+  const catalogs = new Catalogs({
+    resolve: async (agent: AgentId) => `/bin/${agent}`,
+    run: async (file, args, options) => {
+      assert.equal(file, '/bin/claude')
+      assert.deepEqual(args, CLAUDE_PROBE_ARGS)
+      assert.equal(options?.input, CLAUDE_PROBE_INPUT)
+      probes++
+      if (!cliWorks) throw new Error('claude: not logged in')
+      return { stdout: CLAUDE_INIT, stderr: '' }
+    },
+    claudeFiles: async () => disk
+  })
+
+  const fromCli = await catalogs.list('claude')
+  assert.equal(fromCli.source, 'cli')
+  assert.equal(fromCli.error, undefined)
+  const ids = fromCli.models.map((m) => m.id)
+  assert.deepEqual(ids.slice(0, 5), ['claude-opus-5-7', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-4-5-20251001', 'claude-opus-5-8'], 'CLI first, then the configured model')
+  assert.ok(!ids.includes('claude-haiku-4-5'), 'the built-in Haiku 4.5 folds into the dated one')
+  assert.equal(new Set(ids).size, ids.length, 'each model once')
+  for (const builtin of CLAUDE_MODELS) assert.ok(ids.some((id) => id.startsWith(builtin.id)), `${builtin.id} kept as a fallback`)
+  assert.deepEqual(fromCli.models.find((m) => m.id === 'claude-sonnet-5-6')?.efforts, ['low', 'high'], 'the CLI\'s efforts win over the built-in ones')
+
+  await catalogs.list('claude')
+  assert.equal(probes, 1, 'cached')
+
+  // ↻: the CLI is asked again; when it fails, Claude Code's cache stands in for it.
+  cliWorks = false
+  const fromCache = await catalogs.list('claude', true)
+  assert.equal(probes, 2, 'refresh skips the cache')
+  assert.equal(fromCache.source, 'cache')
+  assert.deepEqual(fromCache.models.slice(0, 3).map((m) => m.id), ['claude-opus-5-6', 'claude-fable-5-2', 'claude-opus-5-8'])
+  assert.equal(catalogs.cached('claude')?.[0].id, 'claude-opus-5-6')
+
+  // A new model shows up in the CLI: a refresh brings it in without restarting anything.
+  cliWorks = true
+  assert.equal((await catalogs.list('claude', true)).models[0].id, 'claude-opus-5-7')
+
+  // Nothing on disk and no CLI: the built-in list, never an error.
+  cliWorks = false
+  disk.catalogs = []
+  disk.settings = null
+  const fallback = await catalogs.list('claude', true)
+  assert.equal(fallback.source, 'builtin')
+  assert.deepEqual(fallback.models.map((m) => m.id), CLAUDE_MODELS.map((m) => m.id))
+  assert.equal(fallback.error, undefined)
 })

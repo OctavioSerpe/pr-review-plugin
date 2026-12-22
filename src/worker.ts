@@ -26,7 +26,7 @@ import {
   type RepoRef
 } from './shared/keys.ts'
 import { isLookupSymbol } from './shared/symbols.ts'
-import { AGENTS, Catalogs, isAgentId, isEffort, isModelId, wireModel } from './worker/agents.ts'
+import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { ChatManager } from './worker/chat.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
@@ -69,6 +69,8 @@ export interface WorkerDeps {
   media?: MediaDeps
   /** Where attached chat images are saved (tests use their own folder). */
   uploadsRoot?: string
+  /** Claude Code's config folder, read for its model cache (tests use their own folder). */
+  claudeConfigDir?: string
 }
 
 /** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
@@ -322,7 +324,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   const github = new GitHub({ run: deps.run, gh })
   const repos = new Repos({ orca, run: deps.run, git })
-  const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent })
+  const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent, claudeFiles: () => readClaudeFiles(deps.claudeConfigDir ?? claudeConfigDir()) })
   const chat = new ChatManager({
     orca,
     spawn: deps.spawn,

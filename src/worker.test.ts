@@ -128,6 +128,7 @@ function worker(
         },
         flushMs: 5,
         uploadsRoot: options.uploadsRoot ?? TEST_UPLOADS,
+        claudeConfigDir: path.join(TEST_UPLOADS, 'no-claude-config'),
         platform: options.platform ?? 'darwin',
         statusBar: options.statusBar ?? false,
         statusDelayMs: 5,

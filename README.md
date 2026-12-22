@@ -52,6 +52,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 - Ask about the PR with **Claude Code, Codex, Antigravity or Devin**. Switch agents mid-conversation and the next one gets a recap of the history.
 - One picker for agent, model and effort: an agent rail, a search across every agent's models, and an effort slider.
+- **Model lists update themselves.** Each agent's models come from its own CLI, so a new model shows up the day it ships. Claude Code's list comes from the CLI (the same list the Agent SDK reads), else from Claude Code's model cache in `~/.claude` (or `CLAUDE_CONFIG_DIR`), and also includes the model set in its `settings.json`. A built-in list is used only when none of these can be read. Press `↻` in the picker to detect agents and models again without restarting Orca.
 - Type `@` to attach a PR file, or use "Ask agent" on a file or a selected line range to send it as context.
 - **Attach images and local files:** paste a screenshot with `Cmd+V`, drag images or files onto the chat, or click the paperclip next to `@`. Images show as thumbnails (click one to see it large) and text files (code, logs, Markdown, JSON…) as chips; each has a `×`. Sent messages keep the thumbnails. Big images shrink to fit (about 450 KB each, 6 attachments per message), and a long log keeps its start and its end. This works in a PR chat and in the Batch Hub chat.
 - Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
