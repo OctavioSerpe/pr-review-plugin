@@ -901,7 +901,14 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .chat-textarea { width: 100%; border: 0; outline: 0; background: transparent; resize: none; min-height: 22px; max-height: 220px; line-height: 1.5; padding: 2px 0; display: block; color: var(--fg); }
 .chat-textarea::placeholder { color: color-mix(in srgb, var(--muted-fg) 80%, transparent); }
 .chat-box-foot { display: flex; align-items: center; gap: 2px; margin: 6px -2px 0 -4px; min-width: 0; }
-.send-btn { width: 28px; padding: 0; border-radius: 8px; }
+/* Send, or Stop + Queue while an answer runs: always one row of 28px squares, never wrapped. */
+.send-slot { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; flex-shrink: 0; }
+.send-btn { width: 28px; height: 28px; padding: 0; border-radius: 8px; justify-content: center; flex: none; }
+.stop-btn { color: var(--red); }
+/* A narrow composer gives its room to the model name: the mode button keeps only its icon. */
+.chat-box-foot { container-type: inline-size; }
+@container (max-width: 360px) { .mode-btn .mode-t { display: none; } .mode-btn { padding: 0 4px 0 6px; } }
+.stop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 10%, transparent); border-color: color-mix(in srgb, var(--red) 35%, var(--line-strong)); }
 .ctx-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 1px 0 7px; }
 .ctx-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 3px 0 5px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); font-size: 11.5px; max-width: 240px; min-width: 0; color: var(--fg); }
 .ctx-chip.lines { border-color: color-mix(in srgb, var(--purple) 40%, var(--line-strong)); background: color-mix(in srgb, var(--purple) 7%, var(--bg)); }
@@ -937,7 +944,7 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-trigger:disabled { opacity: .55; cursor: default; }
 .ap-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .ap-trigger.warn { color: var(--yellow); }
-.ap-t-model { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ap-t-model { overflow: hidden; text-overflow: ellipsis; min-width: min(4.5em, 100%); }
 .ap-t-model.dim { color: var(--muted-fg); font-weight: 450; }
 .ap-t-effort { color: var(--muted-fg); font-weight: 450; flex: none; }
 .ap-t-chev { color: var(--muted-fg); opacity: .65; flex: none; margin-left: -1px; transition: transform .15s; }
@@ -957,7 +964,6 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .queue-att { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--muted-fg); }
 .queue-row .icon-btn { opacity: .6; }
 .queue-row:hover .icon-btn, .queue-row .icon-btn:focus-visible { opacity: 1; }
-.queue-btn { margin-left: 4px; }
 
 /* Read-only / Allow edits: a quiet trigger while read-only, a warm tint once the agent may change
    things. Its menu opens upward above the chat box (like the agent picker): opaque, compact. */

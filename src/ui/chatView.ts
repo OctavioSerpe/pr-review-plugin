@@ -692,7 +692,7 @@ export class ChatView {
       this.sendSlot,
       running
         ? [
-            h('button', { class: 'btn btn-sm btn-danger', title: t('chat.stopTitle'), onClick: () => void this.stop() }, icon('stop', 12), t('chat.stop')),
+            h('button', { class: 'btn btn-sm send-btn stop-btn', title: t('chat.stop'), 'aria-label': t('chat.stop'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.stop() }, icon('stop-fill', 12)),
             h(
               'button',
               { class: 'btn btn-sm send-btn queue-btn', title: t('queue.queueTitle'), 'aria-label': t('queue.queue'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.send() },
