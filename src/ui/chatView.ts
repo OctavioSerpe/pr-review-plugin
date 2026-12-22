@@ -10,6 +10,7 @@ import { copyText, errorText, request, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { ChatModeStore, type ModeStorage } from './chatMode.ts'
 import { ModeMenu, modeIcon } from './modeMenu.ts'
+import { queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
 import { renderMarkdown } from './markdown.ts'
 import { matchFiles, mentionAt } from './review.ts'
 import { formatBytes, openLightbox } from './images.ts'
@@ -116,6 +117,14 @@ export class ChatView {
   private loaded = false
   private readonly bar = new AgentBar()
   private readonly modeMenu = new ModeMenu()
+  /** Messages written while the agent answers (per chat key, so it outlives this view). */
+  private readonly queue: ChatQueue
+  private queueTray: HTMLElement
+  /** Stop (or a failed turn) holds the queue until the next turn starts. */
+  private queueHeld = false
+  /** "Send all now" while a turn runs: stop it, then send the queue as one message. */
+  private sendAllPending = false
+  private readonly placeholder: string
   private launchWho: HTMLElement | null = null
   private filePicker: HTMLInputElement
   /** Full images by thumbnail, so a thumbnail in a sent message opens large in this session. */
@@ -127,12 +136,15 @@ export class ChatView {
   constructor(host: ChatHost) {
     this.host = host
     this.key = host.batch ? batchChatKey(host.batch.id) : chatKey(host.repo, host.number)
+    this.queue = queueFor(this.key)
+    this.placeholder = host.batch ? t('batch.placeholder') : t('chat.placeholder')
+    this.queueTray = h('div', { class: 'queue-tray', role: 'list', 'aria-label': t('queue.aria'), hidden: true })
     this.head = h('div', { class: 'chat-head' })
     this.list = h('div', { class: 'chat-list', 'aria-live': 'polite' })
     this.input = h('textarea', {
       class: 'chat-textarea',
       rows: 1,
-      placeholder: host.batch ? t('batch.placeholder') : t('chat.placeholder'),
+      placeholder: this.placeholder,
       'aria-label': t('chat.inputAria')
     }) as HTMLTextAreaElement
     autosize(this.input, 220)
@@ -195,13 +207,13 @@ export class ChatView {
       ),
       this.menu
     )
-    this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, box))
+    this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, this.queueTray, box))
     this.watchDrops()
     this.modeMenu.set(chatModes().mode)
     this.modeMenu.onPick = (mode) => void chatModes().set(mode)
     this.modeMenu.onDone = () => this.focus()
     const offMode = chatModes().onChange((mode) => this.modeMenu.set(mode))
-    this.subs.push({ dispose: offMode }, this.modeMenu)
+    this.subs.push({ dispose: offMode }, this.modeMenu, { dispose: this.queue.onChange(() => this.renderQueue()) })
     this.bar.onChange = () => this.paintLaunchWho()
     this.bar.onPicked = () => this.focus()
     this.renderHead()
@@ -679,13 +691,128 @@ export class ChatView {
     replace(
       this.sendSlot,
       running
-        ? h('button', { class: 'btn btn-sm btn-danger', title: t('chat.stopTitle'), onClick: () => void this.cancel() }, icon('stop', 12), t('chat.stop'))
+        ? [
+            h('button', { class: 'btn btn-sm btn-danger', title: t('chat.stopTitle'), onClick: () => void this.stop() }, icon('stop', 12), t('chat.stop')),
+            h(
+              'button',
+              { class: 'btn btn-sm send-btn queue-btn', title: t('queue.queueTitle'), 'aria-label': t('queue.queue'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.send() },
+              icon('queue', 14)
+            )
+          ]
         : h('button', { class: 'btn btn-sm btn-primary send-btn', title: t('chat.sendTitle'), 'aria-label': t('chat.send'), onClick: () => void this.send() }, icon('arrow-up', 14))
     )
+    this.input.placeholder = running ? t('queue.placeholder') : this.placeholder
     this.bar.setDisabled(running)
     replace(this.quickRow, this.messages.length > 0 && !running ? this.prompts().map((q) => this.chip(q.label, q.prompt)) : null)
     this.quickRow.hidden = !(this.messages.length > 0 && !running)
     this.renderChips()
+    this.renderQueue()
+  }
+
+  // ------------------------------------------------------------------ queue
+
+  /** The queued messages above the input: each with edit and ×, and Send now / Send all now. */
+  private renderQueue(): void {
+    const items = this.queue.items
+    this.queueTray.hidden = items.length === 0
+    if (items.length === 0) {
+      this.queueTray.replaceChildren()
+      return
+    }
+    const running = Boolean(this.run)
+    const all = items.length > 1
+    const go = all ? t('queue.sendAllNow') : t('queue.sendNow')
+    replace(
+      this.queueTray,
+      h(
+        'div',
+        { class: 'queue-head' },
+        icon('queue', 12),
+        h('span', { class: 'queue-title' }, t('queue.title', { n: items.length })),
+        this.queueHeld && !running ? h('span', { class: 'queue-held' }, t('queue.paused')) : null,
+        h('span', { class: 'grow' }),
+        h(
+          'button',
+          {
+            class: 'btn btn-sm queue-go',
+            title: running ? (all ? t('queue.sendAllRunningTitle') : t('queue.sendNowRunningTitle')) : all ? t('queue.sendAllTitle') : t('queue.sendNowTitle'),
+            onMouseDown: (e: Event) => e.preventDefault(),
+            onClick: () => this.sendAllNow()
+          },
+          icon('send', 11),
+          go
+        )
+      ),
+      items.map((item, i) => this.queueRowEl(item, i))
+    )
+  }
+
+  private queueRowEl(item: QueuedMessage, i: number): HTMLElement {
+    const n = item.attachments.length
+    return h(
+      'div',
+      { class: 'queue-row', role: 'listitem' },
+      h('span', { class: 'queue-n' }, String(i + 1)),
+      h('span', { class: 'queue-text ellipsis', title: item.text }, item.text),
+      n > 0
+        ? h('span', { class: 'queue-att', title: item.attachments.map((a) => attachmentLabel(a)).join('\n') }, icon('paperclip', 11), String(n))
+        : null,
+      h(
+        'button',
+        { class: 'icon-btn xs', title: t('queue.editTitle'), 'aria-label': t('queue.edit'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => this.editQueued(item.id) },
+        icon('review', 12)
+      ),
+      h(
+        'button',
+        { class: 'icon-btn xs', title: t('queue.remove'), 'aria-label': t('queue.remove'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.queue.take(item.id) },
+        icon('x', 12)
+      )
+    )
+  }
+
+  /** A queued message back in the input (after what is there), its attachments back as chips. */
+  private editQueued(id: string): void {
+    const item = this.queue.take(id)
+    if (!item) return
+    const draft = this.input.value.trim()
+    this.input.value = draft ? `${draft}\n\n${item.text}` : item.text
+    this.input.dispatchEvent(new Event('input'))
+    for (const a of item.attachments) this.attach(a)
+    this.renderChips()
+    this.focus()
+  }
+
+  /** Send now / Send all now: stop the answer if one runs, then send the queue in one turn. */
+  private sendAllNow(): void {
+    if (this.queue.size === 0) return
+    if (this.run) {
+      this.sendAllPending = true
+      void this.cancel()
+      return
+    }
+    void this.sendBatch()
+  }
+
+  private async sendBatch(): Promise<void> {
+    const batch = this.queue.takeBatch()
+    if (batch) await this.submit(batch.text, batch.attachments, batch.items)
+  }
+
+  /** After a turn: "Send all now" goes first; a normal end sends the next queued message; a Stop
+   *  or an error holds the queue. */
+  private afterTurn(ok: boolean): void {
+    if (this.sendAllPending) {
+      this.sendAllPending = false
+      this.queueHeld = false
+      void this.sendBatch()
+      return
+    }
+    if (!ok) this.queueHeld = true
+    this.renderQueue()
+    if (ok && !this.queueHeld && this.queue.size > 0) {
+      const next = this.queue.next()
+      if (next) void this.submit(next.text, next.attachments, [next])
+    }
   }
 
   private insertAt(): void {
@@ -846,16 +973,32 @@ export class ChatView {
     })
   }
 
+  /** Enter or the send button: sends now, or queues while the agent is still answering. */
   private async send(): Promise<void> {
     const text = this.input.value.trim()
-    if (!text || this.run) return
+    if (!text) return
     const attachments = this.attachments
-    const refs = attachments.filter((a) => !isUpload(a))
-    const uploads = attachments.filter(isUpload)
     this.input.value = ''
     this.input.dispatchEvent(new Event('input'))
     this.attachments = []
     this.closeMenu()
+    if (this.run) {
+      this.queue.add(text, attachments)
+      this.renderChips()
+      return
+    }
+    await this.submit(text, attachments, null)
+  }
+
+  /** Starts one turn. `queued`: the queued messages it carries, back at the front if it fails. */
+  private async submit(text: string, attachments: ChatAttachment[], queued: QueuedMessage[] | null): Promise<void> {
+    if (this.run) {
+      if (queued) this.queue.unshift(...queued)
+      return
+    }
+    this.queueHeld = false
+    const refs = attachments.filter((a) => !isUpload(a))
+    const uploads = attachments.filter(isUpload)
     const optimistic: ChatMessage = {
       id: `local-${Date.now()}`,
       role: 'user',
@@ -887,12 +1030,22 @@ export class ChatView {
       }
       this.startHeartbeat()
       this.queuePaint()
+      // "Send all now" was pressed before the turn had an id to stop.
+      if (this.sendAllPending) void this.cancel()
     } catch (error) {
       this.run = null
       this.messages = this.messages.filter((m) => m !== optimistic)
-      this.input.value = text
-      this.input.dispatchEvent(new Event('input'))
-      this.attachments = attachments
+      if (queued) {
+        // Queued messages wait at the front again, held until the user sends them.
+        this.queue.unshift(...queued)
+        this.queueHeld = true
+        this.sendAllPending = false
+      } else {
+        const draft = this.input.value.trim()
+        this.input.value = draft ? `${text}\n\n${draft}` : text
+        this.input.dispatchEvent(new Event('input'))
+        this.attachments = [...attachments, ...this.attachments]
+      }
       this.renderList()
       this.renderFoot()
       toast(t('chat.askFailed', { error: errorText(error) }), 'error')
@@ -906,6 +1059,13 @@ export class ChatView {
 
   private prompts(): QuickPrompt[] {
     return this.host.quickPrompts ? this.host.quickPrompts() : quickPrompts()
+  }
+
+  /** Stop: ends the answer; queued messages stay, held until the user sends them. */
+  private async stop(): Promise<void> {
+    this.queueHeld = true
+    this.renderQueue()
+    await this.cancel()
   }
 
   private async cancel(): Promise<void> {
@@ -948,18 +1108,21 @@ export class ChatView {
     this.queuePaint()
   }
 
-  private finishRun(message: ChatMessage | null): void {
+  /** `ok`: the turn ended normally (not stopped, failed or lost), so the queue may go on. */
+  private finishRun(message: ChatMessage | null, ok = false): void {
+    const had = Boolean(this.run)
     this.stopHeartbeat()
     this.run = null
     if (message && !this.messages.some((m) => m.id === message.id)) this.messages.push(message)
     this.renderList()
     this.renderFoot()
     this.renderHead()
+    if (had) this.afterTurn(ok)
   }
 
   private onDone(runId: string, message: ChatMessage): void {
     if (this.run && this.run.runId && this.run.runId !== runId) return
-    this.finishRun(message)
+    this.finishRun(message, message.status !== 'cancelled' && message.status !== 'error')
   }
 
   private onError(runId: string, error: string, message: ChatMessage | null): void {
@@ -992,7 +1155,8 @@ export class ChatView {
         const history = await this.fetchHistory()
         if (this.run !== run) return
         this.messages = history.messages
-        this.finishRun(null)
+        const last = history.messages[history.messages.length - 1]
+        this.finishRun(null, last?.role === 'assistant' && last.status !== 'cancelled' && last.status !== 'error')
       }
     } catch {
       // Try again on the next beat.

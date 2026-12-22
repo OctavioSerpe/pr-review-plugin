@@ -940,6 +940,22 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-t-chev { color: var(--muted-fg); opacity: .65; flex: none; margin-left: -1px; transition: transform .15s; }
 .ap-trigger.open .ap-t-chev { transform: rotate(180deg); }
 
+/* Messages queued while the agent answers: a compact tray right above the input. */
+.queue-tray { display: flex; flex-direction: column; gap: 1px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.queue-tray[hidden] { display: none; }
+.queue-head { display: flex; align-items: center; gap: 6px; padding: 1px 2px 3px 6px; color: var(--muted-fg); font-size: 11.5px; }
+.queue-title { font-weight: 550; color: var(--fg); }
+.queue-held { padding: 0 6px; border-radius: 999px; background: var(--surface-3); font-size: 10.5px; line-height: 16px; }
+.queue-go { height: 22px; padding: 0 8px; gap: 5px; font-size: 11.5px; }
+.queue-row { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 2px 0 6px; border-radius: 6px; font-size: 12px; }
+.queue-row:hover { background: var(--surface-2); }
+.queue-n { flex: none; width: 14px; text-align: center; font-size: 10.5px; color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+.queue-text { flex: 1; min-width: 0; color: var(--fg); }
+.queue-att { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--muted-fg); }
+.queue-row .icon-btn { opacity: .6; }
+.queue-row:hover .icon-btn, .queue-row .icon-btn:focus-visible { opacity: 1; }
+.queue-btn { margin-left: 4px; }
+
 /* Read-only / Allow edits: a quiet trigger while read-only, a warm tint once the agent may change
    things. Its menu opens upward above the chat box (like the agent picker): opaque, compact. */
 .mode-picker { position: relative; flex: none; display: flex; align-items: center; }
