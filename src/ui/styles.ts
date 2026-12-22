@@ -911,6 +911,14 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .agent-mark { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #8b5cf6, #5e6ad2); flex: none; }
 .agent-mark.lg { width: 36px; height: 36px; border-radius: 10px; margin: 0 auto; }
 .chat-list { flex: 1; overflow: auto; padding: 16px 14px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+.chat-list-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat-list-wrap > .chat-list { flex: 1; }
+.chat-jump {
+  position: absolute; right: 12px; bottom: 10px; z-index: 5; width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-strong); background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--fg); box-shadow: var(--shadow); cursor: pointer; animation: pop-in .12s ease-out;
+}
+.chat-jump:hover { border-color: var(--muted-fg); }
+.chat-jump[hidden] { display: none; }
 .chat-empty { text-align: center; padding: 36px 12px; color: var(--muted-fg); }
 .chat-empty-title { font-size: 14px; font-weight: 560; color: var(--fg); margin: 12px 0 4px; }
 .msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
@@ -1166,6 +1174,18 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bh-hint[hidden] { display: none; }
 .crumb { color: var(--fg); border: 1px solid var(--line); background: var(--surface); font-weight: 520; }
 .crumb:hover { border-color: var(--muted-fg); }
+/* "+ Add PR": the header button and its popover */
+.add-pr-btn.on { background: var(--surface-2); color: var(--fg); }
+.add-pr-group { margin-left: -2px; }
+.add-pr-group .add-pr-btn { color: var(--muted-fg); }
+.add-pr-group .add-pr-btn:hover, .add-pr-group .add-pr-btn.on { color: var(--fg); }
+.add-pr-pop { width: min(400px, calc(100vw - 24px)); }
+.add-pr-pop.left { left: 0; right: auto; }
+.add-pr-body { line-height: 1.45; margin-bottom: 10px; }
+.add-pr-field { width: 100%; }
+.add-pr-field .input { width: 100%; }
+.add-pr-found { display: block; margin: 6px 2px 0; min-height: 16px; }
+.add-pr-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 `
 
 export function injectStyles(): void {

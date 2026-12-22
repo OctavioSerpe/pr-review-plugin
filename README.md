@@ -13,6 +13,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 ### At a glance
 
 - **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
+- **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
@@ -41,7 +42,9 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
 
-**Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group.
+**Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group. The small **+** next to it adds more PRs to the group right there; the count updates and you stay on the PR.
+
+**Start a hub from the PR you are on.** A PR opened on its own has **+ Add PR** in its header, next to **Copy link** and **GitHub**. It opens a small popover: paste one PR link, several, `owner/repo#123`, or a whole message, then press `Enter`, `Cmd+Enter` or **Add**. **Paste from clipboard** reads the PR links on the clipboard and adds them in one click. The tab's `.pr-review.json` becomes a group (`"kind": "batch"`) in place: the PR you were on comes first, then the new ones, without repeats. The Batch Hub opens in the same tab, with every PR and the group's agent chat. No new window, and your PR is the first row. If the file is read-only, the group opens in a new Batch Hub tab instead.
 
 ![A PR opened from the Batch Hub: the All PRs (8) button, the diff with its file tree, and the PR's agent chat](assets/screenshot-batch-drilldown.png)
 
@@ -63,6 +66,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Attach images and local files:** paste a screenshot with `Cmd+V`, drag images or files onto the chat, or click the paperclip next to `@`. Images show as thumbnails (click one to see it large) and text files (code, logs, Markdown, JSON…) as chips; each has a `×`. Sent messages keep the thumbnails. Big images shrink to fit (about 450 KB each, 6 attachments per message), and a long log keeps its start and its end. This works in a PR chat and in the Batch Hub chat.
 - Each answer shows the agent, model and effort that wrote it. "Use as comment" loads an answer into the PR comment box.
 - **Live tool steps.** While the agent answers, a compact list above its reply shows each step as it happens: `Reading limiter.ts`, `Searching “refill(”`, `Running npm test`, `Editing limiter.test.ts`. The header shows the step count and the latest step; click it to fold the list. Finished answers keep the last 30 steps, folded, so you can check later what the agent looked at.
+- **Your scroll stays where you put it.** While the agent writes, the chat follows the answer only when you are at the bottom. Scroll up to read and nothing moves, not while it streams and not when it finishes; a small **↓** (Jump to bottom) appears when there is something new below. Scrolling back to the end, or sending a message, follows the answer again. After an answer with edits allowed, the PR reloads without moving the overview or the diff.
 - **Custom review instructions.** Write your house rules once in the **Custom review instructions** setting (for example "always check auth, migrations and missing edge-case tests" or "answer in Spanish"). They are added to every PR and Batch Hub chat, for every agent.
 - `Cmd+J` opens the chat and `Cmd+.` opens the picker. "Launch agent in workspace" starts a full agent session when you want code changed.
 

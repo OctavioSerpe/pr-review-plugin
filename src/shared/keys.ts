@@ -342,6 +342,12 @@ export function batchIdFor(prs: BatchPr[]): string {
   return `b${hash(0x811c9dc5)}${hash(0x9747b28c)}`
 }
 
+/** A group's pointer file as written to disk (pretty JSON, one trailing newline). */
+export function batchPointerText(id: string, prs: BatchPr[], title?: string): string {
+  const pointer: BatchPointerFile = { version: 1, kind: 'batch', id, ...(title ? { title } : {}), prs }
+  return `${JSON.stringify(pointer, null, 2)}\n`
+}
+
 export function batchFileName(id: string): string {
   return `batch-${safeSegment(id)}${POINTER_SUFFIX}`
 }

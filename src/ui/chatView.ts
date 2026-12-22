@@ -5,13 +5,14 @@ import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAtt
 import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
-import { autosize, fileIcon, h, icon, relTime, replace } from './dom.ts'
+import { autosize, fileIcon, h, icon, relTime, replace, scrollWithin } from './dom.ts'
 import { copyText, errorText, request, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { ChatModeStore, type ModeStorage } from './chatMode.ts'
 import { ModeMenu, modeIcon } from './modeMenu.ts'
 import { queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
 import { renderMarkdown } from './markdown.ts'
+import { StickyScroll } from './stickyScroll.ts'
 import { matchFiles, mentionAt } from './review.ts'
 import { formatBytes, openLightbox } from './images.ts'
 import { imageUrl, pastedName, readUpload, textKept, uniqueName, UploadError } from './uploads.ts'
@@ -105,6 +106,9 @@ export class ChatView {
   private workspace: AgentWorkspace | null = null
   private launchOpen = false
   private list: HTMLElement
+  /** Follows new text only while the reader is at the bottom. */
+  private sticky: StickyScroll
+  private jumpBtn: HTMLButtonElement
   private head: HTMLElement
   private chipsRow: HTMLElement
   private quickRow: HTMLElement
@@ -145,6 +149,16 @@ export class ChatView {
     this.queueTray = h('div', { class: 'queue-tray', role: 'list', 'aria-label': t('queue.aria'), hidden: true })
     this.head = h('div', { class: 'chat-head' })
     this.list = h('div', { class: 'chat-list', 'aria-live': 'polite' })
+    this.sticky = new StickyScroll(this.list)
+    this.jumpBtn = h(
+      'button',
+      { class: 'chat-jump', type: 'button', hidden: true, title: t('chat.jumpToBottom'), 'aria-label': t('chat.jumpToBottom'), onClick: () => this.sticky.pin() },
+      icon('arrow-down', 14)
+    ) as HTMLButtonElement
+    this.sticky.onChange = () => {
+      this.jumpBtn.hidden = this.sticky.pinned || !this.sticky.unseen
+    }
+    this.list.addEventListener('scroll', () => this.sticky.onScroll(), { passive: true })
     this.input = h('textarea', {
       class: 'chat-textarea',
       rows: 1,
@@ -211,7 +225,7 @@ export class ChatView {
       ),
       this.menu
     )
-    this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, this.list, h('div', { class: 'chat-foot' }, this.quickRow, this.queueTray, box))
+    this.el = h('div', { class: 'chat', 'data-drop': t('chat.dropHint') }, this.head, h('div', { class: 'chat-list-wrap' }, this.list, this.jumpBtn), h('div', { class: 'chat-foot' }, this.quickRow, this.queueTray, box))
     this.watchDrops()
     this.modeMenu.set(chatModes().mode)
     this.modeMenu.onPick = (mode) => void chatModes().set(mode)
@@ -282,7 +296,8 @@ export class ChatView {
   }
 
   focus(): void {
-    requestAnimationFrame(() => this.input.focus())
+    // preventScroll: focusing must never scroll the tab or the list (the reader may be mid-answer).
+    requestAnimationFrame(() => this.input.focus({ preventScroll: true }))
   }
 
   /** Adds a context chip (a file or lines); the next message carries it. */
@@ -652,8 +667,9 @@ export class ChatView {
       )
       this.paintStream()
     }
-    this.list.replaceChildren(...items)
-    this.scrollToEnd()
+    this.sticky.update(() => this.list.replaceChildren(...items))
+    // Markdown and images settle a frame later: follow them only while still pinned.
+    this.followEnd()
   }
 
   private switchEl(agent: AgentId): HTMLElement {
@@ -816,6 +832,7 @@ export class ChatView {
   /** Send now / Send all now: stop the answer if one runs, then send the queue in one turn. */
   private sendAllNow(): void {
     if (this.queue.size === 0) return
+    this.sticky.pin()
     if (this.run) {
       this.sendAllPending = true
       void this.cancel()
@@ -853,7 +870,7 @@ export class ChatView {
     const sep = before && !/\s$/.test(before) ? ' ' : ''
     ta.value = `${before}${sep}@${ta.value.slice(pos)}`
     const caret = pos + sep.length + 1
-    ta.focus()
+    ta.focus({ preventScroll: true })
     ta.setSelectionRange(caret, caret)
     ta.dispatchEvent(new Event('input'))
   }
@@ -914,7 +931,8 @@ export class ChatView {
       el.classList.toggle('active', i === this.active)
       el.setAttribute('aria-selected', i === this.active ? 'true' : 'false')
     })
-    ;(this.menu.querySelectorAll('.mention-item')[this.active] as HTMLElement | undefined)?.scrollIntoView({ block: 'nearest' })
+    const item = this.menu.querySelectorAll<HTMLElement>('.mention-item')[this.active]
+    if (item) scrollWithin(this.menu, item)
   }
 
   private closeMenu(): void {
@@ -979,9 +997,9 @@ export class ChatView {
 
   // ------------------------------------------------------------------ streaming
 
-  private scrollToEnd(): void {
+  private followEnd(): void {
     requestAnimationFrame(() => {
-      this.list.scrollTop = this.list.scrollHeight
+      if (this.sticky.pinned) this.sticky.update(() => undefined)
     })
   }
 
@@ -1004,9 +1022,7 @@ export class ChatView {
     this.paintQueued = true
     requestAnimationFrame(() => {
       this.paintQueued = false
-      const nearBottom = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 80
-      this.paintStream()
-      if (nearBottom) this.list.scrollTop = this.list.scrollHeight
+      this.sticky.update(() => this.paintStream())
     })
   }
 
@@ -1024,6 +1040,8 @@ export class ChatView {
       this.renderChips()
       return
     }
+    // Sending a message follows the conversation to its end again.
+    this.sticky.pin()
     await this.submit(text, attachments, null)
   }
 
@@ -1156,6 +1174,7 @@ export class ChatView {
     this.renderList()
     this.renderFoot()
     this.renderHead()
+    if (had) this.sticky.finished()
     if (had) this.afterTurn(ok)
   }
 

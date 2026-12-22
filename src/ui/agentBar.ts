@@ -4,7 +4,7 @@
 import type { AgentChoice, AgentId, AgentInfo, AgentModel } from '../protocol.ts'
 import { errorText, load, request, save } from './bridge.ts'
 import { t } from '../shared/i18n.ts'
-import { h, icon, replace } from './dom.ts'
+import { h, icon, replace, scrollWithin } from './dom.ts'
 import {
   AGENT_PREFS_KEY,
   agentRows,
@@ -302,7 +302,7 @@ export class AgentBar {
     this.renderTrigger()
     document.addEventListener('mousedown', this.onDocDown, true)
     document.addEventListener('keydown', this.onDocKey, true)
-    requestAnimationFrame(() => this.search.focus())
+    requestAnimationFrame(() => this.search.focus({ preventScroll: true }))
   }
 
   private close(refocus: boolean): void {
@@ -381,7 +381,7 @@ export class AgentBar {
     this.editingCustom = false
     void this.loadModels(agent, false)
     this.renderPop()
-    this.search.focus()
+    this.search.focus({ preventScroll: true })
   }
 
   private onQuery(): void {
@@ -451,11 +451,11 @@ export class AgentBar {
               e.preventDefault()
               this.editingCustom = false
               this.renderList()
-              this.search.focus()
+              this.search.focus({ preventScroll: true })
             }
           }
         }) as HTMLInputElement
-        requestAnimationFrame(() => input.focus())
+        requestAnimationFrame(() => input.focus({ preventScroll: true }))
         return h('div', { class: 'ap-row custom editing', 'data-i': String(i) }, icon('sliders', 13, 'ap-row-ico'), input)
       }
       return h(
@@ -506,7 +506,7 @@ export class AgentBar {
     const target = this.list.querySelector<HTMLElement>(`.ap-row[data-i="${this.active}"]`)
     if (target?.id) this.search.setAttribute('aria-activedescendant', target.id)
     else this.search.removeAttribute('aria-activedescendant')
-    if (scroll) target?.scrollIntoView({ block: 'nearest' })
+    if (scroll && target) scrollWithin(this.list, target)
   }
 
   private choose(i: number): void {
@@ -628,7 +628,7 @@ export class AgentBar {
     slider.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.button !== 0) return
       e.preventDefault()
-      slider.focus()
+      slider.focus({ preventScroll: true })
       slider.setPointerCapture?.(e.pointerId)
       dragging = at(e.clientX)
       paint(dragging, false)

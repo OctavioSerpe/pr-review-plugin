@@ -3,7 +3,8 @@
 // place, and the agent on the right sees the whole group.
 import type { BatchItem, BatchPr, PrRefWire } from '../protocol.ts'
 import { t, tn } from '../shared/i18n.ts'
-import { batchPrOf, batchPrSlug, cleanBatchPrs, extractPrRefs, MAX_BATCH_PRS, type BatchPointerFile } from '../shared/keys.ts'
+import { batchPrSlug, cleanBatchPrs, extractPrRefs, MAX_BATCH_PRS, type BatchPointerFile } from '../shared/keys.ts'
+import { addToGroup } from '../shared/promote.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { batchCounts, batchRepos, filterBatch, itemKey, type BatchFilter } from './batchModel.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
@@ -224,30 +225,25 @@ export class BatchView {
     }
   }
 
-  private async addFromText(text: string): Promise<void> {
-    const found = extractPrRefs(text)
-    if (found.length === 0) {
-      toast(t('open.invalid'), 'error')
-      return
+  /** Adds the PRs in `text` that are not in the group yet; answers true when some were. */
+  private async addFromText(text: string): Promise<boolean> {
+    const out = addToGroup(this.prs, extractPrRefs(text))
+    if ('reason' in out) {
+      if (out.reason === 'none') toast(t('open.invalid'), 'error')
+      else if (out.reason === 'already') toast(t('batch.alreadyIn'), 'info')
+      else toast(t('batch.full', { max: MAX_BATCH_PRS }), 'error')
+      return false
     }
-    const have = new Set(this.prs.map((p) => itemKey(batchPrSlug(p), p.number)))
-    const fresh = cleanBatchPrs(found.map((f) => batchPrOf(f.ref, f.number))).filter((p) => !have.has(itemKey(batchPrSlug(p), p.number)))
-    if (fresh.length === 0) {
-      toast(t('batch.alreadyIn'), 'info')
-      return
-    }
-    const room = MAX_BATCH_PRS - this.prs.length
-    if (room <= 0) {
-      toast(t('batch.full', { max: MAX_BATCH_PRS }), 'error')
-      return
-    }
-    const added = fresh.slice(0, room)
-    this.prs = [...this.prs, ...added]
+    this.prs = out.prs
     this.addText = ''
-    this.renderAll()
-    toast(tn(added.length, 'batch.addedOne', 'batch.added'), 'success', undefined, 1800)
+    // Inside a PR the hub stays hidden: only "← All PRs (N)" changes.
+    if (this.prView) this.prView.updateHeader()
+    else this.renderAll()
+    toast(tn(out.added.length, 'batch.addedOne', 'batch.added'), 'success', undefined, 1800)
     await this.persist()
-    await this.loadRows(added, false)
+    // The rows load on their own: the add popover closes right away.
+    void this.loadRows(out.added, false)
+    return true
   }
 
   private async remove(p: BatchPr): Promise<void> {
@@ -316,8 +312,10 @@ export class BatchView {
       number: p.number,
       mode: 'editor',
       onBack: () => this.backToHub(),
-      backLabel: t('batch.back', { n: this.prs.length }),
-      onOpenInTab: () => void this.openTab(p)
+      backLabel: () => t('batch.back', { n: this.prs.length }),
+      onOpenInTab: () => void this.openTab(p),
+      onAddPrs: (text) => this.addFromText(text),
+      groupSize: () => this.prs.length
     })
     this.hub.hidden = true
     this.prHost.hidden = false
@@ -446,7 +444,7 @@ export class BatchView {
       })
       input.addEventListener('blur', () => finish(true))
       requestAnimationFrame(() => {
-        input.focus()
+        input.focus({ preventScroll: true })
         input.select()
       })
       return input
@@ -587,7 +585,7 @@ export class BatchView {
   }
 
   private renderMain(): void {
-    this.hintEl = h('button', { class: 'bh-hint', type: 'button', onClick: () => this.main.querySelector<HTMLInputElement>('.bh-add input')?.focus() }, icon('clipboard', 14), h('span', null, t('batch.hint')))
+    this.hintEl = h('button', { class: 'bh-hint', type: 'button', onClick: () => this.main.querySelector<HTMLInputElement>('.bh-add input')?.focus({ preventScroll: true }) }, icon('clipboard', 14), h('span', null, t('batch.hint')))
     replace(this.main, h('div', { class: 'bh-wrap' }, this.addBar(), this.listEl, this.hintEl))
     this.renderList()
   }

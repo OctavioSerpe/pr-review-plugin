@@ -28,6 +28,7 @@ import { askWhyPrompt, checkKey, checkLogAttachment, logSourceLabel } from './ch
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
+import { AddPrPop } from './addPrPop.ts'
 import { ChatView } from './chatView.ts'
 import { DefinitionView } from './definitionView.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
@@ -58,8 +59,13 @@ export interface PrViewOptions {
   mode: 'editor' | 'panel'
   onBack?: () => void
   /** A labelled back button instead of the bare arrow (the Batch Hub's "← All PRs (N)"). */
-  backLabel?: string
+  backLabel?: string | (() => string)
   onOpenInTab?: () => void
+  /** "+ Add PR": adds the PRs pasted in its popover; answers true when some were added. Beside
+   *  Copy link on a PR of its own, beside the breadcrumb on a PR opened from a hub. */
+  onAddPrs?: (text: string) => Promise<boolean>
+  /** On a PR opened from a hub: the group's size (the add popover says it; `+` sits by the crumb). */
+  groupSize?: () => number
 }
 
 type Tab = 'overview' | 'diff'
@@ -259,9 +265,14 @@ export class PrView {
   private disposed = false
 
   private readonly opts: PrViewOptions
+  private addPop: AddPrPop | null = null
 
   constructor(opts: PrViewOptions) {
     this.opts = opts
+    if (opts.onAddPrs) {
+      const add = opts.onAddPrs
+      this.addPop = new AddPrPop({ add, ...(opts.groupSize ? { group: opts.groupSize } : {}) })
+    }
     this.top = h('div', { class: 'prv-top' })
     this.nav = h('div', { class: 'prv-nav' })
     this.main = h('div', { class: 'prv-main' })
@@ -339,6 +350,7 @@ export class PrView {
 
   dispose(): void {
     this.disposed = true
+    this.addPop?.dispose()
     this.chat.dispose()
     this.observer?.disconnect()
     this.resizeObs?.disconnect()
@@ -394,10 +406,11 @@ export class PrView {
     return order.map((p) => byPath.get(p)).filter((f): f is DiffFileWire => Boolean(f))
   }
 
-  private async loadDiff(refresh = false): Promise<void> {
+  /** `quiet`: a reload after an agent turn; no loading state, and the diff keeps its scroll. */
+  private async loadDiff(refresh = false, quiet = false): Promise<void> {
     this.loadingDiff = true
     this.diffError = null
-    if (this.tab === 'diff' && !this.commit) this.renderMain()
+    if (this.tab === 'diff' && !this.commit && !quiet) this.renderMain()
     try {
       this.files = await this.fetchDiff(null, refresh)
       if (!this.commit) this.diffs.clear()
@@ -407,8 +420,24 @@ export class PrView {
     this.loadingDiff = false
     if (this.disposed) return
     this.renderNav()
-    if (this.tab === 'diff' && !this.commit) this.renderMain()
-    else if (this.tab === 'overview') this.updateRailFiles()
+    if (this.tab === 'diff' && !this.commit) {
+      const keep = quiet ? this.keepDiffScroll() : null
+      this.renderMain()
+      keep?.()
+    } else if (this.tab === 'overview') this.updateRailFiles()
+  }
+
+  /** The diff's scroll (files and tree) before a redraw; the answer puts it back. */
+  private keepDiffScroll(): () => void {
+    const files = this.filesMain?.scrollTop ?? 0
+    const tree = this.main.querySelector<HTMLElement>('.files-tree')?.scrollTop ?? 0
+    const main = this.main.scrollTop
+    return () => {
+      this.main.scrollTop = main
+      if (this.filesMain) this.filesMain.scrollTop = files
+      const treeEl = this.main.querySelector<HTMLElement>('.files-tree')
+      if (treeEl) treeEl.scrollTop = tree
+    }
   }
 
   private async selectCommit(sha: string | null): Promise<void> {
@@ -458,7 +487,7 @@ export class PrView {
     await this.reloadPr()
     if (this.disposed || !this.pr?.headRefOid || this.pr.headRefOid === head) return
     this.fileCache.clear()
-    await this.loadDiff(true)
+    await this.loadDiff(true, true)
   }
 
   /** Re-reads the PR after a change and redraws what depends on it. */
@@ -470,7 +499,11 @@ export class PrView {
       this.renderTop()
       this.renderNav()
       if (this.tab === 'overview') this.renderMain()
-      else this.refreshDiffs()
+      else {
+        const keep = this.keepDiffScroll()
+        this.refreshDiffs()
+        keep()
+      }
     } catch {
       // Keep the optimistic state.
     }
@@ -1012,9 +1045,24 @@ export class PrView {
     this.renderMain()
   }
 
+  /** Redraws the header (the hub's "← All PRs (N)" after PRs were added). */
+  updateHeader(): void {
+    if (!this.disposed) this.renderTop()
+  }
+
+  private backLabel(): string | null {
+    const label = this.opts.backLabel
+    return typeof label === 'function' ? label() : label ?? null
+  }
+
   private renderTop(): void {
     const pr = this.pr
     const o = this.opts
+    const backLabel = this.backLabel()
+    const addPop = this.addPop
+    addPop?.setCompact(this.compact)
+    const restoreFocus = addPop?.keepFocus() ?? (() => undefined)
+    const inGroup = Boolean(o.groupSize)
     const url = pr?.url || prWebUrl(o.repo, o.number)
     const title = pr ? splitTitle(pr.title) : null
     const copyBtn = h(
@@ -1041,11 +1089,12 @@ export class PrView {
     )
     replace(
       this.top,
-      o.onBack && o.backLabel
-        ? h('button', { class: 'btn btn-xs btn-ghost crumb', title: o.backLabel, onClick: () => o.onBack?.() }, icon('back', 13), this.compact ? null : o.backLabel)
+      o.onBack && backLabel
+        ? h('button', { class: 'btn btn-xs btn-ghost crumb', title: backLabel, onClick: () => o.onBack?.() }, icon('back', 13), this.compact ? null : backLabel)
         : o.onBack
           ? h('button', { class: 'icon-btn', title: t('pr.backToList'), 'aria-label': t('pr.back'), onClick: () => o.onBack?.() }, icon('back', 15))
           : null,
+      inGroup && addPop ? addPop.el : null,
       pr ? stateIcon(pr) : this.loadingPr ? h('span', { class: 'spinner sm' }) : icon('pr', 16, 'muted'),
       h(
         'div',
@@ -1060,12 +1109,14 @@ export class PrView {
       pr && pr.state === 'OPEN' ? h('span', { class: 'top-status' }, statusBadges(pr)) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
+      !inGroup && addPop ? addPop.el : null,
       copyBtn,
       h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : 'GitHub'),
       o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
       h('button', { class: 'icon-btn sm', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.refresh() }, icon('refresh', 14)),
       this.themeBtn
     )
+    restoreFocus()
   }
 
   private renderNav(): void {

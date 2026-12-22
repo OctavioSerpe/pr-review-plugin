@@ -1,11 +1,13 @@
 // Custom editor entry for `*.pr-review.json` pointer files: the file only names the PR
 // (`{ "kind": "orca-pr-review", "repo": "owner/repo", "number": 12 }`), or a group of PRs, the
 // Batch Hub (`{ "kind": "batch", "id": "…", "prs": [{ "owner", "repo", "number" }] }`); the view
-// loads the rest from the worker. The editor never writes the file.
-import { t } from './shared/i18n.ts'
-import { parseAnyPointer } from './shared/keys.ts'
+// loads the rest from the worker. The editor writes the file only when "+ Add PR" turns a one-PR
+// file into a group, in place.
+import { t, tn } from './shared/i18n.ts'
+import { batchPrSlug, extractPrRefs, MAX_BATCH_PRS, parseAnyPointer } from './shared/keys.ts'
+import { promoteToBatch } from './shared/promote.ts'
 import { BatchView } from './ui/batchView.ts'
-import { reportLocale, watchTheme, wireLinks } from './ui/bridge.ts'
+import { errorText, reportLocale, request, toast, watchTheme, wireLinks } from './ui/bridge.ts'
 import { h, icon } from './ui/dom.ts'
 import { watchImages } from './ui/images.ts'
 import { PrView } from './ui/prView.ts'
@@ -20,6 +22,41 @@ watchImages(document.body)
 
 let view: PrView | BatchView | null = null
 let shown = ''
+let session: { readonly value: string; readonly readOnly: boolean; change(next: string): void; flush(): Promise<void> } | null = null
+
+/** "+ Add PR" on a PR of its own: the file becomes a group (this PR first, then the pasted ones,
+ *  without repeats) and the tab shows its Batch Hub. A read-only file opens the group in a new tab. */
+async function addPrs(text: string): Promise<boolean> {
+  const current = session ? parseAnyPointer(session.value) : null
+  if (!session || !current) return false
+  const out = promoteToBatch(current, extractPrRefs(text))
+  if ('reason' in out) {
+    if (out.reason === 'none') toast(t('open.invalid'), 'error')
+    else if (out.reason === 'full') toast(t('batch.full', { max: MAX_BATCH_PRS }), 'error')
+    else toast(current.type === 'pr' ? t('addPr.same') : t('batch.alreadyIn'), 'info')
+    return false
+  }
+  const prs = out.pointer.prs.map((p) => ({ repo: batchPrSlug(p), number: p.number }))
+  if (session.readOnly) {
+    const opened = await request('batch.open', { prs, mode: 'hub' }, { timeoutMs: 120_000 })
+    if (!opened.opened) {
+      toast(opened.reason ?? t('panel.tabFailed'), 'error')
+      return false
+    }
+    toast(t('addPr.readOnly'), 'info')
+    return true
+  }
+  session.change(out.text)
+  try {
+    await session.flush()
+  } catch (error) {
+    toast(t('addPr.failed', { error: errorText(error) }), 'error')
+    return false
+  }
+  show(out.text)
+  toast(tn(out.added.length, 'addPr.promotedOne', 'addPr.promoted'), 'success', undefined, 2400)
+  return true
+}
 
 function show(text: string): void {
   const pointer = parseAnyPointer(text)
@@ -46,7 +83,10 @@ function show(text: string): void {
   if (id === shown) return
   shown = id
   view?.dispose()
-  view = pointer.type === 'batch' ? new BatchView(pointer) : new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor' })
+  view =
+    pointer.type === 'batch'
+      ? new BatchView(pointer)
+      : new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor', onAddPrs: addPrs })
   void view.mount(root)
 }
 
@@ -54,8 +94,9 @@ const documentApi = orca.document
 if (!documentApi) {
   root.replaceChildren(h('div', { class: 'error-box' }, t('editor.onlyInOrca')))
 } else {
-  const session = await documentApi.session()
+  const doc = await documentApi.session()
+  session = doc
   reportLocale()
-  show(session.value)
-  session.onReplace((value) => show(value))
+  show(doc.value)
+  doc.onReplace((value) => show(value))
 }

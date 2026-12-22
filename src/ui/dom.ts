@@ -206,6 +206,15 @@ export function avatar(login: string, size = 20): HTMLElement {
   )
 }
 
+/** Scrolls `container` just enough to show `item`, like `scrollIntoView({ block: 'nearest' })`
+ *  but without scrolling any other ancestor (the chat, the tab). */
+export function scrollWithin(container: HTMLElement, item: HTMLElement): void {
+  const box = container.getBoundingClientRect()
+  const r = item.getBoundingClientRect()
+  if (r.top < box.top) container.scrollTop -= box.top - r.top
+  else if (r.bottom > box.bottom) container.scrollTop += r.bottom - box.bottom
+}
+
 export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): (...args: A) => void {
   let timer: ReturnType<typeof setTimeout> | null = null
   return (...args: A) => {
