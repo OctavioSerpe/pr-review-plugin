@@ -119,3 +119,15 @@ test('a list that got shorter and clamped stays pinned', () => {
   sticky.onScroll()
   assert.equal(sticky.pinned, true)
 })
+
+test('restore puts a tab back where it was: mid-conversation stays put, at the end follows again', () => {
+  const box = new FakeBox(3000)
+  const sticky = new StickyScroll(box)
+  sticky.restore(1200)
+  assert.equal(box.scrollTop, 1200)
+  assert.equal(sticky.pinned, false, 'the reader was reading back')
+  sticky.update(() => (box.scrollHeight = 3400))
+  assert.equal(box.scrollTop, 1200, 'new text does not move it')
+  sticky.restore(2990)
+  assert.equal(sticky.pinned, true, 'at the end it follows new text')
+})

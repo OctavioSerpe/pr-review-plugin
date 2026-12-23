@@ -349,6 +349,9 @@ export interface ChatDeps {
   flushMs?: number
   /** Where attached images are saved (tests use their own folder). */
   uploadsRoot?: string
+  /** A turn with edits allowed ended (done, failed or stopped): the agent may have commented on
+   *  or pushed to the PR, so the worker drops what it cached of it. */
+  onEditTurnEnd?: (key: string) => void
 }
 
 /** How often old attached images are swept while the worker runs. */
@@ -753,6 +756,13 @@ export class ChatManager {
     if (run.deadline) clearTimeout(run.deadline)
     this.flush(run)
     if (this.byKey.get(run.key) === run.runId) this.byKey.delete(run.key)
+    if (run.by.mode === 'edit') {
+      try {
+        this.deps.onEditTurnEnd?.(run.key)
+      } catch {
+        // Only the read cache depends on it.
+      }
+    }
     let message: ChatMessage | null = null
     if (run.text || status !== 'error') {
       message = {

@@ -232,7 +232,8 @@ export class PanelApp {
     void save(PREFS_KEY, this.prefs)
   }
 
-  private async loadContext(first: boolean): Promise<void> {
+  /** `force`: the Refresh button, which reads GitHub again instead of the worker's cache. */
+  private async loadContext(first: boolean, force = false): Promise<void> {
     try {
       this.ctx = await request('repo.context', undefined, { timeoutMs: 45_000 })
     } catch (error) {
@@ -245,13 +246,13 @@ export class PanelApp {
     if (first || before !== this.prefs.repo) {
       this.savePrefs()
       this.render()
-      await this.loadPrs()
+      await this.loadPrs(force)
     } else {
       this.render()
     }
   }
 
-  private async loadPrs(): Promise<void> {
+  private async loadPrs(force = false): Promise<void> {
     const repo = this.prefs.repo
     if (!repo) return
     const seq = ++this.listSeq
@@ -261,7 +262,7 @@ export class PanelApp {
     try {
       const { prs } = await request(
         'pr.list',
-        { repo, state: this.prefs.filter === 'closed' ? 'closed' : 'open', limit: 100 },
+        { repo, state: this.prefs.filter === 'closed' ? 'closed' : 'open', limit: 100, ...(force ? { force: true } : {}) },
         { timeoutMs: 60_000 }
       )
       if (seq !== this.listSeq) return
@@ -551,7 +552,7 @@ export class PanelApp {
           : null
       ),
       this.openBar(),
-      h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.loadContext(true) }, icon('refresh', 14)), this.themeBtn),
+      h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.loadContext(true, true) }, icon('refresh', 14)), this.themeBtn),
       this.customOpen || !this.prefs.repo
         ? h('div', { class: 'row' }, custom, h('button', { class: 'btn btn-sm', onClick: go }, t('panel.go')))
         : null,

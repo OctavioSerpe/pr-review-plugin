@@ -65,6 +65,14 @@ export class StickyScroll {
     if (this.box.scrollHeight !== before) this.setUnseen(true)
   }
 
+  /** Puts the list back where a tab left it (Orca unmounts hidden tabs); at the end it follows
+   *  new text again, anywhere else it stays put. */
+  restore(top: number): void {
+    this.box.scrollTop = top
+    this.lastTop = this.box.scrollTop
+    this.set(isNearBottom(this.box))
+  }
+
   /** A turn ended while the reader was elsewhere: say so with the button. */
   finished(): void {
     if (!this.pinned) this.setUnseen(true)

@@ -12,6 +12,7 @@ import { h, icon } from './ui/dom.ts'
 import { watchImages } from './ui/images.ts'
 import { PrView } from './ui/prView.ts'
 import { injectStyles } from './ui/styles.ts'
+import { uiStates } from './ui/uiState.ts'
 
 injectStyles()
 watchTheme()
@@ -19,6 +20,12 @@ const root = h('div', { id: 'root' })
 document.body.appendChild(root)
 wireLinks(document.body)
 watchImages(document.body)
+// Orca unmounts a hidden tab's frame: write where it was before it goes.
+const flushUi = () => void uiStates().flush()
+window.addEventListener('pagehide', flushUi)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushUi()
+})
 
 let view: PrView | BatchView | null = null
 let shown = ''

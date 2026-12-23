@@ -12,6 +12,7 @@ import { avatar, h, icon, relTime, replace } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
 import { checksBadge, PrView, stat, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { prWebUrl } from './review.ts'
+import { afterPaint, batchUiKey, cleanBatchUiState, uiStates, type BatchUiState } from './uiState.ts'
 
 interface BatchPrefs {
   chatOpen: boolean
@@ -22,6 +23,8 @@ const PREFS_KEY = 'prefs:batch'
 const COMPACT_BELOW = 900
 /** The paste tip shows under lists of at most this many PRs. */
 const HINT_UP_TO = 10
+/** Rows from the worker's cache older than this are re-read quietly behind the list. */
+const QUIET_REFRESH_AFTER_MS = 2 * 60_000
 
 /** The group chat's quick prompts. */
 export function batchQuickPrompts(): QuickPrompt[] {
@@ -91,9 +94,16 @@ export class BatchView {
   private subs: { dispose(): void }[] = []
   private paintQueued = false
   private disposed = false
+  /** Where this hub's tab was (`uistate:batch:<id>`): the PR open in place, filters, scroll. */
+  private ui: BatchUiState = {}
+  private readonly uiKey: string
+  private uiReady = false
+  /** The list's scroll is saved only once the saved one was put back. */
+  private scrollReady = false
 
   constructor(pointer: BatchPointerFile) {
     this.id = pointer.id
+    this.uiKey = batchUiKey(pointer.id)
     this.prs = cleanBatchPrs(pointer.prs)
     this.title = pointer.title ?? null
     this.top = h('div', { class: 'prv-top bh-top' }, h('span', { class: 'bh-mark' }, icon('list', 14)), this.titleSlot, this.statusSlot, h('span', { class: 'grow' }), this.actionsSlot)
@@ -102,6 +112,7 @@ export class BatchView {
       this.search = this.searchInput.value
       this.renderList()
       this.renderTop()
+      this.saveUi()
     })
     this.nav = h(
       'div',
@@ -113,6 +124,7 @@ export class BatchView {
     )
     this.listEl = h('div', { class: 'bh-list', role: 'list' })
     this.main = h('div', { class: 'prv-main bh-main' })
+    this.main.addEventListener('scroll', () => this.saveUi(), { passive: true })
     this.resizer = h('div', { class: 'prv-resizer', title: t('pr.resizeAgent') })
     this.chatPane = h('div', { class: 'prv-chat hidden' })
     this.hub = h('div', { class: 'prv bh' }, this.top, this.nav, h('div', { class: 'prv-body' }, this.main, this.resizer, this.chatPane))
@@ -146,8 +158,16 @@ export class BatchView {
 
   async mount(parent: HTMLElement): Promise<void> {
     parent.replaceChildren(this.el)
-    const stored = await load<Partial<BatchPrefs>>(PREFS_KEY, {})
+    const [stored, savedUi] = await Promise.all([load<Partial<BatchPrefs>>(PREFS_KEY, {}), uiStates().load(this.uiKey)])
     this.prefs = { ...this.prefs, ...(stored && typeof stored === 'object' ? stored : {}) }
+    const ui = cleanBatchUiState(savedUi)
+    this.ui = ui
+    if (ui.statusFilter) this.filter = ui.statusFilter
+    if (ui.repoFilter !== undefined) this.repoFilter = ui.repoFilter
+    if (ui.search) {
+      this.search = ui.search
+      this.searchInput.value = ui.search
+    }
     this.resizeObs = new ResizeObserver(() => this.onResize())
     this.resizeObs.observe(this.el)
     this.width = this.el.clientWidth || window.innerWidth
@@ -161,12 +181,45 @@ export class BatchView {
       toast(t('batch.stateFailed', { error: errorText(error) }), 'error')
     }
     if (this.disposed) return
+    if (this.repoFilter && !batchRepos(this.prs).some((r) => r.toLowerCase() === this.repoFilter?.toLowerCase())) this.repoFilter = null
     this.renderAll()
     void this.chat.init()
-    await this.loadRows(this.prs, false)
+    // Back inside the PR that was open in place, when it is still in the group.
+    const active = ui.activePr
+    const inPlace = active ? this.prs.find((p) => itemKey(batchPrSlug(p), p.number) === itemKey(batchPrSlug(active), active.number)) : undefined
+    if (inPlace) this.openInPlace(inPlace)
+    this.uiReady = true
+    const cachedAt = await this.loadRows(this.prs, false)
+    if (this.disposed) return
+    if (!this.prView) this.restoreScroll()
+    this.scrollReady = true
+    if (cachedAt !== null && Date.now() - cachedAt > QUIET_REFRESH_AFTER_MS) void this.loadRows(this.prs, true, true)
+  }
+
+  /** The list's scroll as the tab left it, once the rows painted. */
+  private restoreScroll(): void {
+    const top = this.ui.scrollTop
+    if (top) afterPaint(() => {
+      if (!this.hub.hidden) this.main.scrollTop = top
+    })
+  }
+
+  /** Saves where the hub is (debounced in the store). */
+  private saveUi(): void {
+    if (!this.uiReady || this.disposed) return
+    const ui = this.ui
+    const open = this.prView ? this.prViewPr : null
+    ui.activePr = open ? { owner: open.owner, repo: open.repo, number: open.number, ...(open.host ? { host: open.host } : {}) } : null
+    ui.statusFilter = this.filter
+    ui.repoFilter = this.repoFilter
+    ui.search = this.search
+    if (!this.hub.hidden && this.scrollReady) ui.scrollTop = this.main.scrollTop
+    uiStates().save(this.uiKey, { ...ui })
   }
 
   dispose(): void {
+    this.saveUi()
+    void uiStates().flush(this.uiKey)
     this.disposed = true
     this.prView?.dispose()
     this.prView = null
@@ -179,26 +232,39 @@ export class BatchView {
 
   // ------------------------------------------------------------------ data
 
-  /** Loads rows (all, or the ones just added); each row paints as soon as its `batch.item` comes. */
-  private async loadRows(prs: BatchPr[], refresh: boolean): Promise<void> {
-    if (prs.length === 0) return
-    if (refresh) {
+  /** Loads rows (all, or the ones just added); each row paints as soon as its `batch.item` comes.
+   *  `quiet`: a re-read behind cached rows, without the refreshing state. Answers when the oldest
+   *  row was read from GitHub (null: unknown). */
+  private async loadRows(prs: BatchPr[], refresh: boolean, quiet = false): Promise<number | null> {
+    if (prs.length === 0) return null
+    if (refresh && !quiet) {
       this.refreshing = true
       this.renderTop()
     }
+    let cachedAt: number | null = null
     try {
-      const out = await request('batch.load', { id: this.id, prs, ...(refresh ? { refresh: true } : {}) }, { timeoutMs: 180_000 })
+      const out = await request('batch.load', { id: this.id, prs, ...(refresh ? { refresh: true, force: true } : {}) }, { timeoutMs: 180_000 })
       for (const item of out.items) this.items.set(itemKey(item.repo, item.number), item)
+      cachedAt = typeof out.cachedAt === 'number' ? out.cachedAt : null
     } catch (error) {
+      if (quiet) return null
       // The whole request failed (rows already posted keep their data): mark the rest.
       for (const p of prs) {
         const key = itemKey(batchPrSlug(p), p.number)
         if (!this.items.has(key)) this.items.set(key, { repo: batchPrSlug(p), number: p.number, error: errorText(error) })
       }
     }
-    this.refreshing = false
-    if (this.disposed) return
+    if (!quiet) this.refreshing = false
+    if (this.disposed) return cachedAt
+    if (quiet) {
+      // Only the rows change: the list keeps its scroll and the inputs their focus.
+      if (!this.prView) this.queuePaint()
+      return cachedAt
+    }
+    const top = this.main.scrollTop
     this.renderAll()
+    if (!this.hub.hidden) this.main.scrollTop = top
+    return cachedAt
   }
 
   private async refreshAll(): Promise<void> {
@@ -305,8 +371,13 @@ export class BatchView {
 
   // ------------------------------------------------------------------ in-place PR
 
+  /** The PR open in place, for the saved state. */
+  private prViewPr: BatchPr | null = null
+
   private openInPlace(p: BatchPr): void {
+    if (!this.hub.hidden && this.scrollReady) this.ui.scrollTop = this.main.scrollTop
     this.prView?.dispose()
+    this.prViewPr = p
     this.prView = new PrView({
       repo: batchPrSlug(p),
       number: p.number,
@@ -320,15 +391,19 @@ export class BatchView {
     this.hub.hidden = true
     this.prHost.hidden = false
     void this.prView.mount(this.prHost)
+    this.saveUi()
   }
 
   private backToHub(): void {
     this.prView?.dispose()
     this.prView = null
+    this.prViewPr = null
     this.prHost.replaceChildren()
     this.prHost.hidden = true
     this.hub.hidden = false
     this.renderAll()
+    this.restoreScroll()
+    this.saveUi()
   }
 
   // ------------------------------------------------------------------ layout
@@ -526,6 +601,7 @@ export class BatchView {
             this.renderNav()
             this.renderList()
             this.renderTop()
+            this.saveUi()
           }
         },
         label,
@@ -552,6 +628,7 @@ export class BatchView {
               this.renderNav()
               this.renderList()
               this.renderTop()
+              this.saveUi()
             }, this.repoFilter?.toLowerCase() === r.toLowerCase())
           )
         : null
@@ -618,6 +695,7 @@ export class BatchView {
                 this.renderNav()
                 this.renderList()
                 this.renderTop()
+                this.saveUi()
               }
             },
             t('batch.clearFilters')

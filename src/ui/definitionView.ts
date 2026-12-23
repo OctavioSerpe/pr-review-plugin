@@ -40,6 +40,8 @@ type State =
 
 interface Tab {
   id: number
+  /** What was looked up, to look it up again when the tab comes back. */
+  req: DefinitionLookup
   symbol: string
   /** The file the lookup started in (two same-named symbols elsewhere are different tabs). */
   from: string
@@ -123,6 +125,19 @@ export class DefinitionView {
     })
   }
 
+  /** The open tabs' lookups and which one shows (saved with the tab's state). */
+  lookups(): { tabs: DefinitionLookup[]; active: number } {
+    const active = this.tabs.findIndex((tab) => tab.id === this.activeId)
+    return { tabs: this.tabs.map((tab) => tab.req), active: Math.max(0, active) }
+  }
+
+  /** Opens saved lookups again, in order, showing the one at `active`. */
+  restore(tabs: DefinitionLookup[], active = 0): void {
+    for (const req of tabs) this.go(req)
+    const target = this.tabs[Math.min(Math.max(0, active), this.tabs.length - 1)]
+    if (target) this.activate(target.id)
+  }
+
   /** Looks a symbol up in a new tab, or shows the tab that already has it. */
   go(req: DefinitionLookup): void {
     const existing = this.tabs.find((tab) => tab.symbol === req.symbol && tab.from === req.path)
@@ -130,7 +145,7 @@ export class DefinitionView {
       this.activate(existing.id)
       return
     }
-    const tab: Tab = { id: this.nextId++, symbol: req.symbol, from: req.path, state: { phase: 'loading' }, index: 0, above: 0, below: 0, full: false }
+    const tab: Tab = { id: this.nextId++, req: { path: req.path, symbol: req.symbol, lineText: req.lineText, ...(req.side ? { side: req.side } : {}) }, symbol: req.symbol, from: req.path, state: { phase: 'loading' }, index: 0, above: 0, below: 0, full: false }
     this.tabs.push(tab)
     while (this.tabs.length > MAX_TABS) {
       const old = this.tabs.find((x) => x.id !== tab.id && x.id !== this.activeId) ?? this.tabs[0]

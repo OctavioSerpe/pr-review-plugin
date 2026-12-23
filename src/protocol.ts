@@ -414,16 +414,19 @@ declare module 'orca' {
     'repo.context': { output: RepoContext }
     /** Remembers a repo the user picked or typed. */
     'repo.remember': { input: { repo: string }; output: { options: RepoOption[] } }
+    /** Answers from the worker's cache for a few minutes unless `force` (Refresh). `cachedAt`
+     *  says when GitHub was read (the worker's clock, ms). */
     'pr.list': {
-      input: { repo: string; state: ListState; search?: string; limit?: number }
-      output: { prs: PrSummary[] }
+      input: { repo: string; state: ListState; search?: string; limit?: number; force?: boolean }
+      output: { prs: PrSummary[]; cachedAt?: number }
     }
-    'pr.get': { input: { repo: string; number: number }; output: PrDetail }
+    /** From the worker's cache (5 minutes, dropped by any change to the PR) unless `force`. */
+    'pr.get': { input: { repo: string; number: number; force?: boolean }; output: PrDetail & { cachedAt?: number } }
     /** Pages of the PR's diff (or of one of its commits), at most ~700 KB each; ask again with
      *  `cursor` until it is null. */
     'pr.diff': {
-      input: { repo: string; number: number; cursor?: number; refresh?: boolean; commit?: string }
-      output: { files: DiffFileWire[]; nextCursor: number | null; total: number }
+      input: { repo: string; number: number; cursor?: number; refresh?: boolean; force?: boolean; commit?: string }
+      output: { files: DiffFileWire[]; nextCursor: number | null; total: number; cachedAt?: number }
     }
     /** A file's text at a commit (for expanding unchanged lines). */
     'pr.file': {
@@ -496,11 +499,11 @@ declare module 'orca' {
       output: { ok: true; url: string | null; state: string }
     }
     'pr.reply': {
-      input: { repo: string; threadId: string; body: string }
+      input: { repo: string; number?: number; threadId: string; body: string }
       output: { ok: true; comment: ThreadComment | null }
     }
     'pr.resolve': {
-      input: { repo: string; threadId: string; resolved: boolean }
+      input: { repo: string; number?: number; threadId: string; resolved: boolean }
       output: { ok: true; isResolved: boolean }
     }
     /** A failed check's log, trimmed to what explains the failure (see worker/checks.ts). */
@@ -552,8 +555,9 @@ declare module 'orca' {
     }
     /** Every PR's row, loaded a few at a time; each row is also posted as `batch.item`. */
     'batch.load': {
-      input: { id: string; prs: BatchPr[]; refresh?: boolean }
-      output: { items: BatchItem[] }
+      input: { id: string; prs: BatchPr[]; refresh?: boolean; force?: boolean }
+      /** `cachedAt`: when the oldest row was read from GitHub. */
+      output: { items: BatchItem[]; cachedAt?: number }
     }
     'batch.chatHistory': { input: { id: string }; output: ChatHistory & { runningRunId: string | null } }
     /** The group chat: every PR's context, and the full diff of PRs mentioned as `owner/repo#n`

@@ -113,6 +113,8 @@ function worker(
     /** The worker's language (most tests check the Spanish texts); null leaves it to storage and the system. */
     locale?: string | null
     uploadsRoot?: string
+    /** The read cache's clock. */
+    now?: () => number
   } = {}
 ) {
   const runner = fakeRunner(routes)
@@ -132,6 +134,7 @@ function worker(
         platform: options.platform ?? 'darwin',
         statusBar: options.statusBar ?? false,
         statusDelayMs: 5,
+        ...(options.now ? { now: options.now } : {}),
         ...(options.locale === null ? {} : { locale: options.locale ?? 'es-AR' })
       })
     }
@@ -1947,5 +1950,156 @@ test('without reviewInstructions the system prompt has no custom section', async
   await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
   const child = w.spawner.children[0]
   assert.ok(!child.args[child.args.indexOf('--append-system-prompt') + 1].includes('Custom review instructions'))
+  await mounted.deactivate()
+})
+
+// ------------------------------------------------------------ read cache (tab switches)
+
+const ghCount = (calls: Call[], re: RegExp) => calls.filter((c) => re.test(`gh ${c.args.join(' ')}`)).length
+const VIEW_RE = /^gh pr view 7 --repo octo\/demo --json /
+
+test('pr.get answers a tab that mounts again from the cache, with cachedAt; force reads GitHub', async () => {
+  let clock = 1_000_000
+  const w = worker(PR_ROUTES, { now: () => clock })
+  const mounted = await w.mount()
+  const first = await mounted.request('pr.get', { repo: REPO, number: 7 })
+  assert.equal(first.cachedAt, 1_000_000)
+  assert.equal(ghCount(w.runner.calls, VIEW_RE), 1)
+  clock += 60_000
+  const started = Date.now()
+  const again = await mounted.request('pr.get', { repo: 'Octo/Demo', number: 7 })
+  assert.ok(Date.now() - started < 50, 'a hit answers at once')
+  assert.equal(again.cachedAt, 1_000_000, 'the same read, any case of the slug')
+  assert.equal(again.title, first.title)
+  assert.equal(ghCount(w.runner.calls, VIEW_RE), 1, 'no gh call on a hit')
+  const forced = await mounted.request('pr.get', { repo: REPO, number: 7, force: true })
+  assert.equal(forced.cachedAt, 1_060_000)
+  assert.equal(ghCount(w.runner.calls, VIEW_RE), 2, 'Refresh asks GitHub')
+  await mounted.deactivate()
+})
+
+test('pr.get, pr.diff and pr.list expire after 5 minutes', async () => {
+  let clock = 0
+  const w = worker([...PR_ROUTES, [/^gh pr list /, LIST_JSON]], { now: () => clock })
+  const mounted = await w.mount()
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  const diff = await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(diff.cachedAt, 0)
+  const list = await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30 })
+  assert.equal(list.cachedAt, 0)
+  clock = 5 * 60_000 - 1
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30 })
+  assert.equal(ghCount(w.runner.calls, VIEW_RE), 1)
+  assert.equal(ghCount(w.runner.calls, /^gh pr diff 7 /), 1)
+  assert.equal(ghCount(w.runner.calls, /^gh pr list /), 1)
+  clock = 5 * 60_000
+  assert.equal((await mounted.request('pr.get', { repo: REPO, number: 7 })).cachedAt, 5 * 60_000)
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30 })
+  assert.equal(ghCount(w.runner.calls, VIEW_RE), 2)
+  assert.equal(ghCount(w.runner.calls, /^gh pr diff 7 /), 2)
+  assert.equal(ghCount(w.runner.calls, /^gh pr list /), 2)
+  // Another state is another list; force skips the cache.
+  await mounted.request('pr.list', { repo: REPO, state: 'closed', limit: 30 })
+  await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30, force: true })
+  assert.equal(ghCount(w.runner.calls, /^gh pr list /), 4)
+  await mounted.deactivate()
+})
+
+test('every change to a PR drops its cached copy (comment, edit, review, reply, resolve, draft, merge)', async () => {
+  const w = worker([
+    ...PR_ROUTES.filter(([re]) => !String(re).includes('graphql')),
+    [/^gh pr comment 7 /, 'https://github.com/octo/demo/pull/7#issuecomment-1\n'],
+    [/^gh api --method POST repos\/octo\/demo\/pulls\/7\/comments --input -$/, '{"html_url":"https://github.com/i/1"}'],
+    [/^gh api --method POST repos\/octo\/demo\/pulls\/7\/reviews --input -$/, '{"html_url":"https://github.com/r/1","state":"COMMENTED"}'],
+    [/^gh pr ready 7 /, ''],
+    [/^gh pr merge 7 /, ''],
+    [
+      /^gh api graphql --input -$/,
+      (call) => {
+        const q = JSON.parse(call.input ?? '{}').query as string
+        if (q.includes('addPullRequestReviewThreadReply')) {
+          return JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: 'C2', databaseId: 12, author: { login: 'me' }, body: 'done', createdAt: 'now' } } } })
+        }
+        if (q.includes('resolveReviewThread')) return JSON.stringify({ data: { resolveReviewThread: { thread: { id: 'PRRT_1', isResolved: true } } } })
+        return THREADS_JSON
+      }
+    ]
+  ])
+  const mounted = await w.mount()
+  const views = () => ghCount(w.runner.calls, VIEW_RE)
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  assert.equal(views(), 1)
+  const changes: [string, () => Promise<unknown>][] = [
+    ['comment', () => mounted.request('pr.comment', { repo: REPO, number: 7, body: 'hi' })],
+    ['inline comment', () => mounted.request('pr.inlineComment', { repo: REPO, number: 7, commitId: 'abc1234def', comment: { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'nit' } })],
+    ['review', () => mounted.request('pr.review', { repo: REPO, number: 7, commitId: 'abc1234def', event: 'COMMENT', body: 'ok', comments: [] })],
+    ['reply', () => mounted.request('pr.reply', { repo: REPO, number: 7, threadId: 'PRRT_1', body: 'done' })],
+    ['reply without the number', () => mounted.request('pr.reply', { repo: REPO, threadId: 'PRRT_1', body: 'done' })],
+    ['resolve', () => mounted.request('pr.resolve', { repo: REPO, number: 7, threadId: 'PRRT_1', resolved: true })]
+  ]
+  for (const [name, change] of changes) {
+    const before = views()
+    await change()
+    await mounted.request('pr.get', { repo: REPO, number: 7 })
+    assert.equal(views(), before + 1, `${name} drops the cached PR`)
+    await mounted.request('pr.get', { repo: REPO, number: 7 })
+    assert.equal(views(), before + 1, `${name}: then cached again`)
+  }
+  // Ready and merge re-read the PR themselves, and the diff too after them.
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  const diffs = () => ghCount(w.runner.calls, /^gh pr diff 7 /)
+  const d0 = diffs()
+  await mounted.request('pr.setDraft', { repo: REPO, number: 7, draft: false })
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(diffs(), d0 + 1, 'ready for review drops the diff')
+  await mounted.request('pr.merge', { repo: REPO, number: 7, method: 'squash' })
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(diffs(), d0 + 2, 'merge drops the diff')
+  await mounted.deactivate()
+})
+
+test('a chat turn with edits allowed drops the PR it ran on', async () => {
+  const w = worker(PR_ROUTES, {
+    script: (_child, emit, close) => {
+      emit(JSON.stringify({ type: 'result', subtype: 'success', result: 'Pushed.', session_id: 's1' }))
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  const views = () => ghCount(w.runner.calls, VIEW_RE)
+  const before = views()
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'Fix it', mode: 'edit' })
+  for (let i = 0; i < 100 && !mounted.posts.some((p) => p.event === 'chat.done' || p.event === 'chat.error'); i++) await new Promise((r) => setTimeout(r, 10))
+  assert.ok(mounted.posts.some((p) => p.event === 'chat.done'), 'the turn ended')
+  const reads = views()
+  await mounted.request('pr.get', { repo: REPO, number: 7 })
+  assert.equal(views(), reads + 1, 'the PR reads GitHub again after the turn')
+  assert.ok(reads >= before)
+  await mounted.deactivate()
+})
+
+test('batch.load rows come from the cache across groups and report the oldest cachedAt', async () => {
+  let clock = 10
+  const w = worker([
+    [/^gh pr view 7 --repo octo\/demo --json /, VIEW_JSON],
+    [/^gh api graphql --input -$/, JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } })]
+  ], { now: () => clock })
+  const mounted = await w.mount()
+  const prs = [{ owner: 'octo', repo: 'demo', number: 7 }]
+  const first = await mounted.request('batch.load', { id: 'g1', prs })
+  assert.equal(first.cachedAt, 10)
+  const calls = w.runner.calls.length
+  clock = 100
+  const other = await mounted.request('batch.load', { id: 'g2', prs })
+  assert.equal(w.runner.calls.length, calls, 'another group showing the same PR shares its row')
+  assert.equal(other.cachedAt, 10)
+  const forced = await mounted.request('batch.load', { id: 'g2', prs, force: true })
+  assert.ok(w.runner.calls.length > calls, 'force reads GitHub')
+  assert.equal(forced.cachedAt, 100)
   await mounted.deactivate()
 })

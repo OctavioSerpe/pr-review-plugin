@@ -13,6 +13,7 @@ import { ModeMenu, modeIcon } from './modeMenu.ts'
 import { queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
 import { renderMarkdown } from './markdown.ts'
 import { StickyScroll } from './stickyScroll.ts'
+import { afterPaint } from './uiState.ts'
 import { matchFiles, mentionAt } from './review.ts'
 import { formatBytes, openLightbox } from './images.ts'
 import { imageUrl, pastedName, readUpload, textKept, uniqueName, UploadError } from './uploads.ts'
@@ -252,6 +253,27 @@ export class ChatView {
     )
   }
 
+  /** The list's scroll, for the tab's saved state. */
+  scrollState(): { top: number; pinned: boolean } {
+    return { top: this.list.scrollTop, pinned: this.sticky.pinned }
+  }
+
+  /** Where the list was when the tab was left: applied once the history paints (pinned lists
+   *  simply follow the end, as always). */
+  restoreScroll(top: number): void {
+    this.restoreTop = top
+    if (this.loaded) this.applyRestore()
+  }
+
+  private restoreTop: number | null = null
+
+  private applyRestore(): void {
+    const top = this.restoreTop
+    if (top === null) return
+    this.restoreTop = null
+    afterPaint(() => this.sticky.restore(top))
+  }
+
   async init(): Promise<void> {
     void this.bar.init()
     void chatModes().load()
@@ -275,6 +297,7 @@ export class ChatView {
       }
       this.renderList()
       this.renderFoot()
+      this.applyRestore()
     } catch (error) {
       this.loaded = true
       this.list.replaceChildren(h('div', { class: 'error-box' }, t('chat.loadFailed', { error: errorText(error) })))

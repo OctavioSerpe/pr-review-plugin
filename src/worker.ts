@@ -19,7 +19,6 @@ import {
   cleanBatchPrs,
   extractPrRefs,
   parseRepoSlug,
-  prKey,
   repoSlug,
   sameRepo,
   type BatchPr,
@@ -30,6 +29,7 @@ import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
 import { ChatManager } from './worker/chat.ts'
+import { CACHE_TTL_MS, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'
 import { checkLogTarget, checkRunReport, cleanLog, trimLog } from './worker/checks.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
@@ -74,6 +74,8 @@ export interface WorkerDeps {
   uploadsRoot?: string
   /** Claude Code's config folder, read for its model cache (tests use their own folder). */
   claudeConfigDir?: string
+  /** The read cache's clock (tests move it to expire entries). */
+  now?: () => number
 }
 
 /** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
@@ -115,8 +117,8 @@ interface StoredBatch {
 
 /** Largest patch text in one `pr.diff` answer (answers may be 1 MiB). */
 export const DIFF_PAGE_CHARS = 700_000
-const DIFF_TTL_MS = 60_000
-const PR_TTL_MS = 60_000
+const DIFF_TTL_MS = CACHE_TTL_MS
+const PR_TTL_MS = CACHE_TTL_MS
 const REVIEW_EVENTS: ReviewEvent[] = ['COMMENT', 'APPROVE', 'REQUEST_CHANGES']
 const MERGE_METHODS: MergeMethod[] = ['squash', 'merge', 'rebase']
 const SHA_RE = /^[0-9a-f]{7,64}$/i
@@ -349,38 +351,46 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     instructions: () => setting('reviewInstructions'),
     catalog: async (agent) => catalogs.cached(agent) ?? (await catalogs.list(agent)).models,
     flushMs: deps.flushMs,
-    uploadsRoot: deps.uploadsRoot
+    uploadsRoot: deps.uploadsRoot,
+    onEditTurnEnd: (key) => afterEditTurn(key)
   })
 
-  const prCache = new Map<string, { at: number; pr: PrDetail }>()
-  const diffCache = new Map<string, { at: number; files: DiffFileWire[] }>()
+  // Reads of `gh`, kept in the worker (it outlives the frames Orca unmounts on a tab switch), so
+  // a tab that mounts again paints at once. Mutations drop the PR they touched (`invalidate`).
+  const now = deps.now ?? Date.now
+  const prCache = new TtlCache<PrDetail>({ max: 60, now })
+  const summaryCache = new TtlCache<PrSummary>({ max: 400, now })
+  const diffCache = new TtlCache<DiffFileWire[]>({ max: 40, now })
+  const listCache = new TtlCache<PrSummary[]>({ max: 40, now })
 
-  const loadPr = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) => {
-    const key = prKey(repoSlug(ref), number)
-    const hit = prCache.get(key)
-    if (hit && Date.now() - hit.at < maxAge) return hit.pr
+  /** A PR with when it was read; `maxAge` 0 always asks GitHub. */
+  const loadPrEntry = async (ref: RepoRef, number: number, maxAge = CACHE_TTL_MS, signal?: AbortSignal) => {
+    const key = prCacheKey(repoSlug(ref), number)
+    const hit = prCache.get(key, maxAge)
+    if (hit) return hit
     const pr = await github.getPr(ref, number, signal)
-    prCache.set(key, { at: Date.now(), pr })
-    return pr
+    return prCache.set(key, pr)
   }
+  const loadPr = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) =>
+    (await loadPrEntry(ref, number, maxAge, signal)).value
 
-  const summaryCache = new Map<string, { at: number; pr: PrSummary }>()
-  /** A PR's row in the Batch Hub: the full PR when it is cached anyway, else one light `gh` call. */
-  const loadSummary = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal): Promise<PrSummary> => {
-    const key = prKey(repoSlug(ref), number)
-    const full = prCache.get(key)
-    if (full && Date.now() - full.at < maxAge) return full.pr
-    const hit = summaryCache.get(key)
-    if (hit && Date.now() - hit.at < maxAge) return hit.pr
+  /** A PR's row in the Batch Hub: the full PR when it is cached anyway, else one light `gh` call.
+   *  Keyed by the PR alone, so every group showing it shares the row. */
+  const loadSummaryEntry = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) => {
+    const key = prCacheKey(repoSlug(ref), number)
+    const full = prCache.get(key, maxAge)
+    if (full) return full as { value: PrSummary; at: number }
+    const hit = summaryCache.get(key, maxAge)
+    if (hit) return hit
     const pr = await github.summary(ref, number, signal)
-    summaryCache.set(key, { at: Date.now(), pr })
-    return pr
+    return summaryCache.set(key, pr)
   }
 
-  const loadDiff = async (ref: RepoRef, number: number, maxAge = DIFF_TTL_MS, signal?: AbortSignal, commit?: string) => {
-    const key = commit ? `${prKey(repoSlug(ref), number)}@${commit}` : prKey(repoSlug(ref), number)
-    const hit = diffCache.get(key)
-    if (hit && Date.now() - hit.at < maxAge) return hit.files
+  const loadDiffEntry = async (ref: RepoRef, number: number, maxAge = DIFF_TTL_MS, signal?: AbortSignal, commit?: string) => {
+    const base = prCacheKey(repoSlug(ref), number)
+    const key = commit ? `${base}@${commit.toLowerCase()}` : base
+    const hit = diffCache.get(key, maxAge)
+    if (hit) return hit
     const text = commit ? await github.commitDiff(ref, commit, signal) : await github.diff(ref, number, signal)
     const files: DiffFileWire[] = parseDiff(text).map((f) => ({
       path: f.path,
@@ -391,9 +401,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       deletions: f.deletions,
       patch: f.patch
     }))
-    diffCache.set(key, { at: Date.now(), files })
-    return files
+    return diffCache.set(key, files)
   }
+  const loadDiff = async (ref: RepoRef, number: number, maxAge = DIFF_TTL_MS, signal?: AbortSignal, commit?: string) =>
+    (await loadDiffEntry(ref, number, maxAge, signal, commit)).value
 
   const media = new Media({
     token: async () => (await deps.run(await gh(), ['auth', 'token', '--hostname', 'github.com'], { timeoutMs: 10_000 })).stdout,
@@ -486,8 +497,42 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   const shaOf = (value: unknown): string | undefined =>
     typeof value === 'string' && SHA_RE.test(value) ? value : undefined
 
-  const invalidate = (ref: RepoRef, number: number) => {
-    prCache.delete(prKey(repoSlug(ref), number))
+  /** After a change to a PR: its detail, its Batch Hub row and its repo's PR lists read GitHub
+   *  again; `diff` too when the code may have moved (merge, draft, an agent turn with edits). */
+  const invalidate = (ref: RepoRef, number: number, options: { diff?: boolean } = {}) => {
+    const slug = repoSlug(ref)
+    const key = prCacheKey(slug, number)
+    prCache.delete(key)
+    summaryCache.delete(key)
+    // A commit's diff never changes; the PR's own diff does after a push.
+    if (options.diff) diffCache.delete(key)
+    listCache.deleteWhere((k) => repoOfKey(k) === slug.toLowerCase())
+  }
+  /** The PRs of each group whose chat ran, for dropping them after a turn with edits. */
+  const batchChatPrs = new Map<string, BatchPr[]>()
+  /** A chat turn with edits allowed ended: its PR (or every PR of its group) reads GitHub again. */
+  const afterEditTurn = (key: string) => {
+    const batch = /^chat:batch:(.+)$/.exec(key)
+    if (batch) {
+      for (const p of batchChatPrs.get(batch[1]) ?? []) invalidate(batchPrRef(p), p.number, { diff: true })
+      return
+    }
+    const one = /^chat:(.+)#(\d+)$/.exec(key)
+    const ref = one ? parseRepoSlug(one[1]) : null
+    if (one && ref) invalidate(ref, Number(one[2]), { diff: true })
+  }
+  /** A reply or resolve: the PR when the frame said which, else every cached PR of the repo. */
+  const invalidateFor = (ref: RepoRef, number: unknown) => {
+    if (typeof number === 'number' && Number.isInteger(number) && number > 0) invalidate(ref, number)
+    else invalidateRepo(ref)
+  }
+  /** A change known only by its repository (a reply or resolve sent without the PR number). */
+  const invalidateRepo = (ref: RepoRef) => {
+    const repo = repoSlug(ref).toLowerCase()
+    const inRepo = (k: string) => repoOfKey(k) === repo
+    prCache.deleteWhere(inRepo)
+    summaryCache.deleteWhere(inRepo)
+    listCache.deleteWhere(inRepo)
   }
 
   /** Only the viewer's own comments can be edited or deleted here (GitHub would let an admin
@@ -864,14 +909,19 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('pr.list', async (input, { signal }) => {
       const ref = refOf(input)
       const state = input.state === 'closed' || input.state === 'all' ? input.state : 'open'
+      const key = listCacheKey(repoSlug(ref), state, input.search, input.limit)
+      const hit = input.force ? null : listCache.get(key)
+      if (hit) return { prs: hit.value, cachedAt: hit.at }
       const prs = await github.listPrs(ref, state, { search: input.search, limit: input.limit, signal })
-      return { prs }
+      return { prs, cachedAt: listCache.set(key, prs).at }
     }),
 
     orca.panels.handle('pr.get', async (input, { signal }) => {
       const ref = refOf(input)
       const number = numberOf(input)
-      return loadPr(ref, number, 0, signal)
+      // A tab mounting again answers from the cache; Refresh (and a re-read after a change) forces.
+      const entry = await loadPrEntry(ref, number, input.force ? 0 : CACHE_TTL_MS, signal)
+      return { ...entry.value, cachedAt: entry.at }
     }),
 
     orca.panels.handle('pr.diff', async (input, { signal }) => {
@@ -883,9 +933,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       // The first page refetches when asked (or stale); later pages read the same snapshot.
       // A commit's diff never changes, so it is kept for the worker's life.
       const ttl = commit ? Number.POSITIVE_INFINITY : DIFF_TTL_MS
-      const maxAge = cursor === 0 && input.refresh ? 0 : cursor === 0 ? ttl : Number.POSITIVE_INFINITY
-      const files = await loadDiff(ref, number, maxAge, signal, commit)
-      return diffPage(files, cursor)
+      const force = input.refresh === true || input.force === true
+      const maxAge = cursor === 0 && force ? 0 : cursor === 0 ? ttl : Number.POSITIVE_INFINITY
+      const entry = await loadDiffEntry(ref, number, maxAge, signal, commit)
+      return { ...diffPage(entry.value, cursor), cachedAt: entry.at }
     }),
 
     orca.panels.handle('pr.file', async (input, { signal }) => {
@@ -980,8 +1031,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         body,
         headOid
       })
-      invalidate(ref, number)
-      diffCache.delete(prKey(repoSlug(ref), number))
+      invalidate(ref, number, { diff: true })
       notify(t('w.merged'), `${repoSlug(ref)}#${number}`)
       // GitHub may take a moment to report MERGED; the frame refreshes again if it still says OPEN.
       const pr = await loadPr(ref, number, 0).catch(() => null)
@@ -1032,6 +1082,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', t('w.badThread'))
       const comment = await github.reply(ref, input.threadId, textOf(input.body, 'reply'))
+      invalidateFor(ref, input.number)
       return { ok: true as const, comment }
     }),
 
@@ -1039,6 +1090,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       if (typeof input.threadId !== 'string' || !input.threadId) fail('invalid_params', t('w.badThread'))
       const isResolved = await github.setResolved(ref, input.threadId, Boolean(input.resolved))
+      invalidateFor(ref, input.number)
       return { ok: true as const, isResolved }
     }),
 
@@ -1108,7 +1160,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const number = numberOf(input)
       if (typeof input.draft !== 'boolean') fail('invalid_params', t('w.badDraft'))
       await github.setDraft(ref, number, input.draft)
-      invalidate(ref, number)
+      invalidate(ref, number, { diff: true })
       notify(t(input.draft ? 'w.convertedToDraft' : 'w.markedReady'), `${repoSlug(ref)}#${number}`)
       const pr = await loadPr(ref, number, 0).catch(() => null)
       return { ok: true as const, pr }
@@ -1292,7 +1344,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     orca.panels.handle('batch.load', async (input, { signal }) => {
       const id = batchIdOf(input)
       const prs = cleanBatchPrs(input.prs)
-      const maxAge = input.refresh ? 0 : PR_TTL_MS
+      const maxAge = input.refresh || input.force ? 0 : PR_TTL_MS
+      let oldest: number | null = null
       const itemOf = (p: BatchPr, result: { value: PrSummary } | { error: Error }): BatchItem => ({
         repo: batchPrSlug(p),
         number: p.number,
@@ -1301,10 +1354,14 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const results = await mapLimit(
         prs,
         BATCH_CONCURRENCY,
-        (p) => loadSummary(batchPrRef(p), p.number, maxAge, signal),
+        async (p) => {
+          const entry = await loadSummaryEntry(batchPrRef(p), p.number, maxAge, signal)
+          oldest = oldest === null ? entry.at : Math.min(oldest, entry.at)
+          return entry.value
+        },
         (index, result) => orca.panels.post('batch.item', { id, index, item: itemOf(prs[index], result) })
       )
-      return { items: results.map((r, i) => itemOf(prs[i], r)) }
+      return { items: results.map((r, i) => itemOf(prs[i], r)), ...(oldest !== null ? { cachedAt: oldest } : {}) }
     }),
 
     orca.panels.handle('batch.chatHistory', async (input) => {
@@ -1332,6 +1389,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const checkout = mode === 'edit' && local ? await checkoutOf(local.path, local.slug) : null
       const targets = entries.map((e) => ({ slug: e.slug, number: e.number, headRefName: e.pr?.headRefName ?? null, headRefOid: e.pr?.headRefOid ?? null }))
       const key = batchChatKey(id)
+      batchChatPrs.set(id, prs)
       const { runId, message, by } = await chat.send(
         key,
         text,

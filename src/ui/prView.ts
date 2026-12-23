@@ -36,6 +36,7 @@ import { FileDiff, threadElement, type CommentContext, type DefinitionClick, typ
 import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { isSubmitKey } from './keys.ts'
 import { renderMarkdown } from './markdown.ts'
+import { afterPaint, cleanPrUiState, prUiKey, UI_STATE_DEBOUNCE_MS, uiStates, type PrUiState } from './uiState.ts'
 import {
   MERGE_LABELS,
   REVIEWER_LABELS,
@@ -91,6 +92,8 @@ interface ViewPrefs {
 }
 
 const PREFS_KEY = 'prefs:view2'
+/** A cached PR older than this is re-read quietly after it paints (no spinner, same scroll). */
+const QUIET_REFRESH_AFTER_MS = 2 * 60_000
 const COMPACT_BELOW = 900
 const SPLIT_MIN = 760
 const TREE_WIDTH = 260
@@ -264,12 +267,18 @@ export class PrView {
   private fileCache = new Map<string, Promise<string[] | null>>()
   private resizeObs: ResizeObserver | null = null
   private disposed = false
+  /** Where this PR's tab was (`uistate:pr:…`), saved as it changes and put back on mount. */
+  private ui: PrUiState = {}
+  private readonly uiKey: string
+  /** Saving waits until the saved state was put back (a half-loaded view would overwrite it). */
+  private uiReady = false
 
   private readonly opts: PrViewOptions
   private addPop: AddPrPop | null = null
 
   constructor(opts: PrViewOptions) {
     this.opts = opts
+    this.uiKey = prUiKey(opts.repo, opts.number)
     if (opts.onAddPrs) {
       const add = opts.onAddPrs
       this.addPop = new AddPrPop({ add, ...(opts.groupSize ? { group: opts.groupSize } : {}) })
@@ -325,16 +334,28 @@ export class PrView {
     })
     this.defView.el.hidden = true
     this.chatPane.append(this.paneTabs, this.chat.el, this.defView.el)
+    // Scroll events do not bubble: one capturing listener sees the overview, the diff, its tree
+    // and the chat list.
+    this.el.addEventListener('scroll', () => this.saveUi(), { capture: true, passive: true })
     this.wireResizer()
     document.addEventListener('mousedown', this.onDocDown, true)
     document.addEventListener('keydown', this.onDocKey)
+    document.addEventListener('visibilitychange', this.onHide)
   }
 
   /** Mounts into `parent`, then loads the PR, its diff, review state and chat. */
   async mount(parent: HTMLElement): Promise<void> {
     parent.replaceChildren(this.el)
-    const stored = await load<Partial<ViewPrefs>>(PREFS_KEY, {})
+    const [stored, savedUi] = await Promise.all([load<Partial<ViewPrefs>>(PREFS_KEY, {}), uiStates().load(this.uiKey)])
     this.prefs = { ...this.prefs, ...(stored && typeof stored === 'object' ? stored : {}) }
+    // This tab's own state wins over the shared defaults: the tab, the pane, the diff's layout.
+    const ui = cleanPrUiState(savedUi)
+    this.ui = ui
+    if (ui.tab) this.tab = ui.tab
+    if (ui.chatOpen !== undefined) this.prefs.chatOpen = ui.chatOpen
+    if (ui.diffMode) this.prefs.diffMode = ui.diffMode
+    if (ui.showTree !== undefined) this.prefs.showTree = ui.showTree
+    if (ui.chatTop !== undefined && ui.chatPinned === false) this.chat.restoreScroll(ui.chatTop)
     this.resizeObs = new ResizeObserver(() => this.onResize())
     this.resizeObs.observe(this.el)
     this.width = this.el.clientWidth || window.innerWidth
@@ -346,10 +367,101 @@ export class PrView {
     ])
     this.pending = Array.isArray(pending) ? pending : []
     this.viewed = viewed && typeof viewed === 'object' ? viewed : {}
-    await Promise.all([this.loadPr(), this.loadDiff()])
+    const [cachedAt] = await Promise.all([this.loadPr(), this.loadDiff()])
+    if (this.disposed) return
+    await this.restoreUi(ui)
+    if (this.disposed) return
+    // Shown from the worker's cache: when it is a few minutes old, read GitHub again behind it.
+    if (cachedAt !== null && Date.now() - cachedAt > QUIET_REFRESH_AFTER_MS) void this.afterAgentEdit()
+  }
+
+  /** Puts the tab back as it was left: the commit, the definition tabs, then every scroll, once
+   *  the content painted (requestAnimationFrame, never scrollIntoView). */
+  private async restoreUi(ui: PrUiState): Promise<void> {
+    const tab = this.tab
+    if (ui.commit && this.pr?.commits.some((c) => c.oid === ui.commit)) {
+      await this.selectCommit(ui.commit)
+      if (this.disposed) return
+      if (tab === 'overview') this.setTab('overview')
+    }
+    if (ui.defTabs?.length && this.prefs.chatOpen) {
+      this.defView.restore(ui.defTabs, ui.defActive ?? 0)
+      this.paneTab = ui.paneTab === 'definition' ? 'definition' : 'agent'
+      this.renderPane()
+    }
+    await new Promise<void>((done) =>
+      afterPaint(
+        () => {
+          if (this.disposed) return
+          if (this.tab === 'overview') {
+            if (ui.overviewTop) this.main.scrollTop = ui.overviewTop
+            return
+          }
+          const tree = this.main.querySelector<HTMLElement>('.files-tree')
+          if (tree && ui.treeTop) tree.scrollTop = ui.treeTop
+          if (ui.diffAnchor && this.filesMain?.querySelector(`[data-file="${CSS.escape(ui.diffAnchor.path)}"]`)) this.restoreAnchor(ui.diffAnchor)
+          else if (this.filesMain && ui.diffTop) this.filesMain.scrollTop = ui.diffTop
+        },
+        done
+      )
+    )
+    this.uiReady = true
+  }
+
+  private uiTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** The tab is being hidden (Orca may unmount it next): write a pending save right away. */
+  private onHide = (): void => {
+    if (document.visibilityState !== 'hidden' || !this.uiTimer) return
+    clearTimeout(this.uiTimer)
+    this.uiTimer = null
+    this.captureUi()
+    void uiStates().flush(this.uiKey)
+  }
+
+  /** Saves where the tab is, a moment after it stops changing (scroll events come in bursts and
+   *  measuring the diff on each would cost layout). */
+  private saveUi(): void {
+    if (!this.uiReady || this.disposed || this.uiTimer) return
+    this.uiTimer = setTimeout(() => {
+      this.uiTimer = null
+      this.captureUi()
+      void uiStates().flush(this.uiKey)
+    }, UI_STATE_DEBOUNCE_MS)
+  }
+
+  private captureUi(): void {
+    if (!this.uiReady || this.disposed) return
+    const ui = this.ui
+    ui.tab = this.tab
+    ui.chatOpen = this.prefs.chatOpen
+    ui.diffMode = this.prefs.diffMode
+    ui.showTree = this.prefs.showTree
+    ui.commit = this.commit
+    const defs = this.defView.lookups()
+    ui.defTabs = defs.tabs.length ? defs.tabs : undefined
+    ui.defActive = defs.tabs.length ? defs.active : undefined
+    ui.paneTab = this.defOpen ? this.paneTab : 'agent'
+    if (this.tab === 'overview') ui.overviewTop = this.main.scrollTop
+    else if (this.filesMain?.isConnected && !this.loadingDiff) {
+      ui.diffTop = this.filesMain.scrollTop
+      ui.diffAnchor = this.scrollAnchor()
+      const tree = this.main.querySelector<HTMLElement>('.files-tree')
+      if (tree) ui.treeTop = tree.scrollTop
+    }
+    if (this.prefs.chatOpen && !this.chat.el.hidden && this.chat.el.isConnected) {
+      const chat = this.chat.scrollState()
+      ui.chatTop = chat.top
+      ui.chatPinned = chat.pinned
+    }
+    uiStates().save(this.uiKey, { ...ui })
   }
 
   dispose(): void {
+    if (this.uiTimer) clearTimeout(this.uiTimer)
+    this.uiTimer = null
+    this.captureUi()
+    void uiStates().flush(this.uiKey)
     this.disposed = true
     this.addPop?.dispose()
     this.chat.dispose()
@@ -357,21 +469,26 @@ export class PrView {
     this.resizeObs?.disconnect()
     document.removeEventListener('mousedown', this.onDocDown, true)
     document.removeEventListener('keydown', this.onDocKey)
+    document.removeEventListener('visibilitychange', this.onHide)
   }
 
   // ------------------------------------------------------------------ data
 
-  private async loadPr(): Promise<void> {
+  /** Loads the PR (from the worker's cache unless `force`); answers when GitHub was read. */
+  private async loadPr(force = false): Promise<number | null> {
     this.loadingPr = true
     this.error = null
     this.renderTop()
+    let cachedAt: number | null = null
     try {
-      this.pr = await request('pr.get', { repo: this.opts.repo, number: this.opts.number }, { timeoutMs: 90_000 })
+      const { cachedAt: at, ...pr } = await request('pr.get', { repo: this.opts.repo, number: this.opts.number, ...(force ? { force: true } : {}) }, { timeoutMs: 90_000 })
+      this.pr = pr
+      cachedAt = typeof at === 'number' ? at : null
     } catch (error) {
       this.error = errorText(error)
     }
     this.loadingPr = false
-    if (this.disposed) return
+    if (this.disposed) return cachedAt
     if (!this.chatStarted) {
       this.chatStarted = true
       void this.chat.init()
@@ -380,6 +497,7 @@ export class PrView {
     this.renderNav()
     if (this.tab === 'overview') this.renderMain()
     else this.refreshDiffs()
+    return cachedAt
   }
 
   private async fetchDiff(commit: string | null, refresh: boolean): Promise<DiffFileWire[]> {
@@ -451,6 +569,7 @@ export class PrView {
     this.diffs.clear()
     this.commentIdx = -1
     this.tab = 'diff'
+    this.saveUi()
     this.renderNav()
     if (!sha || this.commitFiles.has(sha)) {
       this.renderMain()
@@ -477,7 +596,7 @@ export class PrView {
 
   private async refresh(): Promise<void> {
     this.fileCache.clear()
-    await Promise.all([this.loadPr(), this.loadDiff(true)])
+    await Promise.all([this.loadPr(true), this.loadDiff(true)])
   }
 
   /** After an answer with edits allowed: re-reads the PR quietly (new comments, reviews, title)
@@ -494,7 +613,8 @@ export class PrView {
   /** Re-reads the PR after a change and redraws what depends on it. */
   private async reloadPr(): Promise<void> {
     try {
-      const pr = await request('pr.get', { repo: this.opts.repo, number: this.opts.number }, { timeoutMs: 90_000 })
+      // Always GitHub: this follows a change (the worker dropped its copy too) or a stale cache.
+      const { cachedAt: _at, ...pr } = await request('pr.get', { repo: this.opts.repo, number: this.opts.number, force: true }, { timeoutMs: 90_000 })
       if (this.disposed) return
       this.pr = pr
       this.renderTop()
@@ -583,7 +703,7 @@ export class PrView {
 
   private async reply(thread: ReviewThread, body: string): Promise<boolean> {
     try {
-      const out = await request('pr.reply', { repo: this.opts.repo, threadId: thread.id, body })
+      const out = await request('pr.reply', { repo: this.opts.repo, number: this.opts.number, threadId: thread.id, body })
       thread.comments.push(
         out.comment ?? { id: `local-${Date.now()}`, databaseId: null, author: this.pr?.viewer ?? t('common.you'), body, createdAt: new Date().toISOString() }
       )
@@ -597,7 +717,7 @@ export class PrView {
 
   private async setResolved(thread: ReviewThread, resolved: boolean): Promise<boolean> {
     try {
-      const out = await request('pr.resolve', { repo: this.opts.repo, threadId: thread.id, resolved })
+      const out = await request('pr.resolve', { repo: this.opts.repo, number: this.opts.number, threadId: thread.id, resolved })
       thread.isResolved = out.isResolved
       this.updateFileHead(thread.path)
       this.updateToolbar()
@@ -807,6 +927,7 @@ export class PrView {
     void save(PREFS_KEY, this.prefs)
     this.layout()
     this.renderNav()
+    this.saveUi()
     if (open && focus) this.focusPane()
     if (this.tab === 'overview') this.applyRail()
     else if (before !== this.effectiveMode()) this.redrawDiffs()
@@ -836,6 +957,7 @@ export class PrView {
     this.chat.el.hidden = showDef
     this.defView.el.hidden = !showDef
     this.paneTabs.hidden = !this.defOpen
+    this.saveUi()
     if (!this.defOpen) {
       this.paneTabs.replaceChildren()
       return
@@ -1035,6 +1157,7 @@ export class PrView {
     this.pop = null
     this.renderNav()
     this.renderMain()
+    this.saveUi()
   }
 
   // ------------------------------------------------------------------ header
@@ -2353,6 +2476,7 @@ export class PrView {
             this.prefs.showTree = !this.prefs.showTree
             void save(PREFS_KEY, this.prefs)
             this.redrawDiffs()
+            this.saveUi()
           }
         },
         icon('tree', 13),
@@ -2420,6 +2544,7 @@ export class PrView {
     this.prefs.diffMode = mode
     void save(PREFS_KEY, this.prefs)
     this.redrawDiffs()
+    this.saveUi()
   }
 
   /** Redraws the Diff tab keeping the first visible file where it was. */
