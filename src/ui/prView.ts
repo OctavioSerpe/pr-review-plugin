@@ -30,6 +30,7 @@ import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { AddPrPop } from './addPrPop.ts'
 import { ChatView } from './chatView.ts'
+import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
 import { DefinitionView } from './definitionView.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
 import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
@@ -2463,7 +2464,7 @@ export class PrView {
         if (this.viewed[f.path]) this.expanded.add(f.path)
       }
     }
-    this.renderMain()
+    this.redrawDiffs()
   }
 
   private treeEl(files: DiffFileWire[]): HTMLElement {
@@ -2602,27 +2603,64 @@ export class PrView {
   }
 
   private toggleFile(path: string): void {
-    if (this.isCollapsed(path)) {
-      this.collapsed.delete(path)
-      if (this.viewed[path]) this.expanded.add(path)
-    } else {
-      this.collapsed.add(path)
-      this.expanded.delete(path)
-    }
-    this.redrawFile(path)
+    this.keepCardInPlace(path, () => {
+      if (this.isCollapsed(path)) {
+        this.collapsed.delete(path)
+        if (this.viewed[path]) this.expanded.add(path)
+      } else {
+        this.collapsed.add(path)
+        this.expanded.delete(path)
+      }
+      this.applyFileState(path)
+    })
   }
 
-  private redrawFile(path: string): void {
-    const block = this.main.querySelector(`[data-file="${CSS.escape(path)}"]`)
+  /** Brings one card up to date in place (collapsed or not, its header, Reviewed box), without
+   *  rebuilding it: the rest of the list and its scroll are left alone. */
+  private applyFileState(path: string): void {
+    const block = this.main.querySelector<HTMLElement>(`[data-file="${CSS.escape(path)}"]`)
     const file = this.currentFiles().find((f) => f.path === path)
     if (!block || !file) return
-    const next = this.fileBlock(file)
-    block.replaceWith(next)
-    if (!this.isCollapsed(path)) {
-      const host = next.querySelector('.file-body-host') as HTMLElement
-      this.observer?.unobserve(host)
-      this.mountDiff(path, host)
+    const collapsed = this.isCollapsed(path)
+    block.classList.toggle('collapsed', collapsed)
+    const host = block.querySelector<HTMLElement>('.file-body-host')
+    if (host) {
+      if (collapsed) {
+        this.observer?.unobserve(host)
+        host.style.display = 'none'
+      } else {
+        host.style.display = ''
+        this.observer?.unobserve(host)
+        this.mountDiff(path, host)
+      }
     }
+    const head = block.querySelector('.file-head')
+    if (head) {
+      const focused = head.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement
+      const next = this.fileHead(file)
+      head.replaceWith(next)
+      if (focused) next.querySelector<HTMLInputElement>('.reviewed input')?.focus({ preventScroll: true })
+    }
+  }
+
+  /** Runs a change that collapses or expands the card for `path`, then scrolls only the file list
+   *  so the card stays where the reader left it (see collapseAnchor.ts). The browser's own scroll
+   *  anchoring is off meanwhile, so it cannot pick a node in another file and drag the list. */
+  private keepCardInPlace(path: string, change: () => void): void {
+    const root = this.filesMain
+    const sel = `[data-file="${CSS.escape(path)}"]`
+    const card = root?.querySelector<HTMLElement>(sel)
+    if (!root || !card) {
+      change()
+      return
+    }
+    const edge = () => root.getBoundingClientRect().top + root.clientTop
+    const target = anchorTarget(card.getBoundingClientRect().top, edge())
+    root.style.overflowAnchor = 'none'
+    change()
+    const after = root.querySelector<HTMLElement>(sel) ?? card
+    root.scrollTop = anchoredScrollTop(root.scrollTop, after.getBoundingClientRect().top, edge(), target)
+    requestAnimationFrame(() => (root.style.overflowAnchor = ''))
   }
 
   private setViewed(path: string, viewed: boolean): void {
@@ -2633,16 +2671,24 @@ export class PrView {
       delete this.viewed[path]
     }
     void save(viewedKey(this.opts.repo, this.opts.number), Object.keys(this.viewed).length ? this.viewed : null)
-    this.redrawFile(path)
+    this.keepCardInPlace(path, () => this.applyFileState(path))
     this.updateToolbar()
-    this.redrawTree()
-    if (viewed) {
-      // Keep the collapsed header in view instead of jumping past it.
-      const block = this.main.querySelector(`[data-file="${CSS.escape(path)}"]`) as HTMLElement | null
-      if (block && this.filesMain && block.getBoundingClientRect().top < this.filesMain.getBoundingClientRect().top) {
-        block.scrollIntoView({ block: 'start' })
-      }
-    }
+    this.updateTreeItem(path)
+  }
+
+  /** The file tree's row for `path`: the green check when reviewed, its +/− otherwise. */
+  private updateTreeItem(path: string): void {
+    const item = this.main.querySelector(`[data-tree-path="${CSS.escape(path)}"]`)
+    if (!item) return
+    const file = this.currentFiles().find((f) => f.path === path)
+    if (!file) return
+    const reviewed = Boolean(this.viewed[path])
+    item.classList.toggle('viewed', reviewed)
+    item.lastElementChild?.replaceWith(
+      reviewed
+        ? icon('check', 11, 'c-green')
+        : h('span', { class: 'tree-stat' }, file.additions ? h('span', { class: 'c-add' }, `+${file.additions}`) : null, file.deletions ? h('span', { class: 'c-del' }, `−${file.deletions}`) : null)
+    )
   }
 
   private scrollToFile(path: string, threadId?: string): void {
@@ -2650,7 +2696,7 @@ export class PrView {
     if (this.isCollapsed(path)) {
       this.collapsed.delete(path)
       if (this.viewed[path]) this.expanded.add(path)
-      this.redrawFile(path)
+      this.applyFileState(path)
     } else {
       const host = this.main.querySelector(`[data-file="${CSS.escape(path)}"] .file-body-host`) as HTMLElement | null
       if (host && !host.firstChild) {

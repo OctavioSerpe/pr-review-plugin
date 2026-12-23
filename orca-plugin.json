@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "pr-review",
   "name": "PR Review",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Linear-style GitHub pull request review inside Orca: overview, split and unified diffs with syntax and word-level highlighting, inline images (private GitHub attachments too) and image diff previews, recursive Cmd/Ctrl+Click Go to Definition in a tabbed side peek, inline and multi-line comments with suggestions, reviews, squash/merge/rebase, a multi-agent chat (Claude Code, Codex, Antigravity, Devin) with one agent/model/effort picker beside every PR, a Multi-PR Batch Hub with one agent chat for several pasted PR links, and quick actions to open copied PR links or the current branch's PR. Dark, light and auto themes. English & Spanish UI (follows Orca's language automatically).",
   "author": {
     "name": "Octavio Serpe",

@@ -90,7 +90,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Expand context lines, Linear-style.** Between hunks, a bar reads `↓ Expand 20 lines` and `↑ Expand 20 lines`; when 25 lines or fewer are hidden it becomes one `↕ Expand N lines`. A `↑` bar sits above the first hunk and a `↓` bar below the last one. The lines come from the PR's head commit, highlighted, with the right line numbers on both sides, in split and unified view. You can select them, use Ask agent and `Cmd`+Click names in them. GitHub accepts review comments only on lines inside the diff, so the expanded lines have no `+` button.
 - Offline syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
 - **Image diff previews:** changed `.png`, `.jpg`, `.webp`, `.gif`, `.svg`, `.avif` and `.ico` files show Before and After pictures (or only New or Deleted) on a checkerboard, with their size. Click one to enlarge it.
-- A "Reviewed" checkbox per file and a progress bar that are saved between sessions.
+- A "Reviewed" checkbox per file and a progress bar that are saved between sessions. Marking a file Reviewed (or collapsing it) folds it in place: a card in view stays put, and from deep inside a long file the card moves to the top with the next file right under it.
 - A commit picker to review one commit at a time.
 
 ## Recursive `Cmd+Click` Go to Definition (Side Peek)
