@@ -88,6 +88,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 ## Linear-Style Split & Unified Diffs
 
 - Split or unified view, and a file tree with file-type icons.
+- **The file tree follows your scroll.** As you scroll the diff, the tree marks the file you are in (the one heading the list) and, when that row is out of sight, scrolls only the tree to show it. At the very bottom of the diff the last file on screen is marked, so short files at the end get their turn. Clicking a file marks it at once and keeps it marked while the diff jumps there. The mark also catches up after a tab comes back, a file is marked Reviewed or collapsed, and the commit filter changes.
 - **Expand context lines, Linear-style.** Between hunks, a bar reads `↓ Expand 20 lines` and `↑ Expand 20 lines`; when 25 lines or fewer are hidden it becomes one `↕ Expand N lines`. A `↑` bar sits above the first hunk and a `↓` bar below the last one. The lines come from the PR's head commit, highlighted, with the right line numbers on both sides, in split and unified view. You can select them, use Ask agent and `Cmd`+Click names in them. GitHub accepts review comments only on lines inside the diff, so the expanded lines have no `+` button.
 - Offline syntax highlighting for about 20 languages, plus word-level highlights inside changed lines.
 - **Image diff previews:** changed `.png`, `.jpg`, `.webp`, `.gif`, `.svg`, `.avif` and `.ico` files show Before and After pictures (or only New or Deleted) on a checkerboard, with their size. Click one to enlarge it.

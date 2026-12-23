@@ -33,9 +33,10 @@ import { ChatView } from './chatView.ts'
 import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
 import { DefinitionView } from './definitionView.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
-import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
+import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { isSubmitKey } from './keys.ts'
 import { renderMarkdown } from './markdown.ts'
+import { FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
 import { afterPaint, cleanPrUiState, prUiKey, UI_STATE_DEBOUNCE_MS, uiStates, type PrUiState } from './uiState.ts'
 import {
   MERGE_LABELS,
@@ -97,6 +98,8 @@ const QUIET_REFRESH_AFTER_MS = 2 * 60_000
 const COMPACT_BELOW = 900
 const SPLIT_MIN = 760
 const TREE_WIDTH = 260
+/** Input that means the reader moves on: a file picked in the tree stops holding the mark. */
+const SPY_RELEASE = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 const GROUP_LABELS = { impl: 'Implementation', tests: 'Tests', docs: 'Docs' } as const
 
 export function stateBadge(pr: { state: string; isDraft: boolean }, big = false): HTMLElement {
@@ -256,6 +259,11 @@ export class PrView {
   private resizer: HTMLElement
   private filesMain: HTMLElement | null = null
   private observer: IntersectionObserver | null = null
+  /** Scroll-spy: marks the file heading the diff in the tree, at most once per frame. */
+  private spy = new FrameThrottle(() => this.spyFiles())
+  /** A file picked in the tree (or by comment stepping) stays marked while the list jumps to it,
+   *  until the reader scrolls, clicks or types again. */
+  private spyHold: string | null = null
   private lastComposer: HTMLTextAreaElement | null = null
   private convDraft = ''
   private convPreview = false
@@ -337,6 +345,7 @@ export class PrView {
     // Scroll events do not bubble: one capturing listener sees the overview, the diff, its tree
     // and the chat list.
     this.el.addEventListener('scroll', () => this.saveUi(), { capture: true, passive: true })
+    for (const type of SPY_RELEASE) this.el.addEventListener(type, this.releaseSpy, { capture: true, passive: true })
     this.wireResizer()
     document.addEventListener('mousedown', this.onDocDown, true)
     document.addEventListener('keydown', this.onDocKey)
@@ -402,7 +411,11 @@ export class PrView {
           if (ui.diffAnchor && this.filesMain?.querySelector(`[data-file="${CSS.escape(ui.diffAnchor.path)}"]`)) this.restoreAnchor(ui.diffAnchor)
           else if (this.filesMain && ui.diffTop) this.filesMain.scrollTop = ui.diffTop
         },
-        done
+        () => {
+          // The tree follows the file the diff came back on.
+          this.spy.schedule()
+          done()
+        }
       )
     )
     this.uiReady = true
@@ -467,6 +480,9 @@ export class PrView {
     this.chat.dispose()
     this.observer?.disconnect()
     this.resizeObs?.disconnect()
+    this.filesMain?.removeEventListener('scroll', this.spy.schedule)
+    this.spy.cancel()
+    for (const type of SPY_RELEASE) this.el.removeEventListener(type, this.releaseSpy, { capture: true })
     document.removeEventListener('mousedown', this.onDocDown, true)
     document.removeEventListener('keydown', this.onDocKey)
     document.removeEventListener('visibilitychange', this.onHide)
@@ -568,6 +584,8 @@ export class PrView {
     this.commit = sha
     this.diffs.clear()
     this.commentIdx = -1
+    // Another file list: the mark goes to whatever heads it, not a file picked in the last one.
+    this.spyHold = null
     this.tab = 'diff'
     this.saveUi()
     this.renderNav()
@@ -882,6 +900,8 @@ export class PrView {
       this.renderAll()
     } else if (this.tab === 'diff' && before !== this.effectiveMode()) {
       this.redrawDiffs()
+    } else if (this.tab === 'diff') {
+      this.spy.schedule()
     }
   }
 
@@ -1517,10 +1537,13 @@ export class PrView {
   private renderMain(): void {
     this.observer?.disconnect()
     this.observer = null
+    this.filesMain?.removeEventListener('scroll', this.spy.schedule)
     this.filesMain = null
     this.main.classList.toggle('diff-mode', this.tab === 'diff')
     if (this.tab === 'diff') {
       this.main.replaceChildren(this.diffView())
+      // A new list (commit filter, layout, tab): mark its heading file once it is laid out.
+      this.spy.schedule()
       return
     }
     const top = this.main.scrollTop
@@ -2320,6 +2343,7 @@ export class PrView {
     const toolbar = h('div', { class: 'diff-toolbar' })
     const col = h('div', { class: 'files-col' })
     this.filesMain = col
+    col.addEventListener('scroll', this.spy.schedule, { passive: true })
     const showTree = this.prefs.showTree && !this.compact && files.length > 0
     const view = h(
       'div',
@@ -2786,6 +2810,8 @@ export class PrView {
     const after = root.querySelector<HTMLElement>(sel) ?? card
     root.scrollTop = anchoredScrollTop(root.scrollTop, after.getBoundingClientRect().top, edge(), target)
     requestAnimationFrame(() => (root.style.overflowAnchor = ''))
+    // Folding moves the cards below it: the heading file may be another one now.
+    this.spy.schedule()
   }
 
   private setViewed(path: string, viewed: boolean): void {
@@ -2816,6 +2842,44 @@ export class PrView {
     )
   }
 
+  private releaseSpy = (): void => {
+    this.spyHold = null
+  }
+
+  /** One scroll-spy pass (at most once per frame): measures the cards, then marks the file
+   *  heading the diff in the tree. All reads come before any write, so it costs one layout. */
+  private spyFiles(): void {
+    const root = this.filesMain
+    if (this.tab !== 'diff' || !root?.isConnected) return
+    const blocks = root.querySelectorAll<HTMLElement>('.file[data-file]')
+    if (blocks.length === 0) return
+    const box = root.getBoundingClientRect()
+    const top = box.top + root.clientTop
+    const items = Array.from(blocks, (el) => el.getBoundingClientRect())
+    const i = pickActiveFile(items, top, top + root.clientHeight, isAtBottom(root))
+    const path = i >= 0 ? blocks[i].dataset.file : undefined
+    if (!path || path === this.selectedFile) return
+    // A file just picked in the tree keeps the mark while the list jumps to it (a short file
+    // near the end may never reach the top), so the tree does not flicker to its neighbour.
+    if (this.spyHold && this.spyHold !== path) return
+    this.selectedFile = path
+    this.markTreeActive(path)
+  }
+
+  /** Moves the tree's mark to `path` in place (no redraw) and, when that row is out of view,
+   *  scrolls only the tree (never `scrollIntoView`, which would move the diff and the tab). */
+  private markTreeActive(path: string): void {
+    const item = this.main.querySelector<HTMLElement>(`.tree-item[data-tree-path="${CSS.escape(path)}"]`)
+    // The side tree scrolls on its own; in a narrow tab the tree is a card inside the diff list,
+    // and moving that list would fight the reader's scroll.
+    const tree = item?.closest<HTMLElement>('.files-tree')
+    if (item && tree) scrollWithin(tree, item)
+    this.main.querySelectorAll('.tree-item.sel').forEach((el) => {
+      if (el !== item) el.classList.remove('sel')
+    })
+    item?.classList.add('sel')
+  }
+
   private scrollToFile(path: string, threadId?: string): void {
     this.selectedFile = path
     if (this.isCollapsed(path)) {
@@ -2829,10 +2893,8 @@ export class PrView {
         this.mountDiff(path, host)
       }
     }
-    this.main.querySelectorAll('.tree-item.sel').forEach((el) => el.classList.remove('sel'))
-    const item = this.main.querySelector(`[data-tree-path="${CSS.escape(path)}"]`)
-    item?.classList.add('sel')
-    item?.scrollIntoView({ block: 'nearest' })
+    this.spyHold = path
+    this.markTreeActive(path)
     requestAnimationFrame(() => {
       const target = threadId ? (this.main.querySelector(`[data-thread="${CSS.escape(threadId)}"]`) as HTMLElement | null) : null
       const block = this.main.querySelector(`[data-file="${CSS.escape(path)}"]`) as HTMLElement | null
