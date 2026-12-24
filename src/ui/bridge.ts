@@ -4,6 +4,7 @@ import type { PluginRequests } from 'orca'
 import { t } from '../shared/i18n.ts'
 import { h, icon } from './dom.ts'
 import { safeUrl } from './markdown.ts'
+import { repeatLabel, ToastDedupe, toastKey } from './toastDedupe.ts'
 import {
   isForced,
   nextThemePref,
@@ -87,6 +88,8 @@ export function wireLinks(root: HTMLElement): void {
 }
 
 let toastHost: HTMLElement | null = null
+const liveToasts = new ToastDedupe<HTMLElement>()
+const toastTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
 
 export function toast(
   message: string,
@@ -98,11 +101,38 @@ export function toast(
     toastHost = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' })
     document.body.appendChild(toastHost)
   }
-  const el = h(
+  const key = toastKey(message, tone)
+  const life = tone === 'error' ? Math.max(ms, 8000) : ms
+  const arm = (el: HTMLElement) => {
+    clearTimeout(toastTimers.get(el))
+    toastTimers.set(
+      el,
+      setTimeout(() => close(el), life)
+    )
+  }
+  const close = (el: HTMLElement) => {
+    clearTimeout(toastTimers.get(el))
+    liveToasts.remove(key, el)
+    el.remove()
+  }
+  // The same message again while it is up: one toast, its count raised and its timer restarted.
+  const again = liveToasts.repeat(key)
+  if (again) {
+    const badge = again.toast.querySelector('.toast-count')
+    if (badge) {
+      badge.textContent = repeatLabel(again.count)
+      badge.removeAttribute('hidden')
+    }
+    toastHost.appendChild(again.toast)
+    arm(again.toast)
+    return
+  }
+  const el: HTMLElement = h(
     'div',
     { class: `toast toast-${tone}` },
     icon(tone === 'error' ? 'x' : tone === 'success' ? 'check' : 'dot', 14),
     h('span', { class: 'toast-text' }, message),
+    h('span', { class: 'toast-count', hidden: true }),
     action
       ? h(
           'button',
@@ -110,16 +140,17 @@ export function toast(
             class: 'btn btn-sm btn-ghost',
             onClick: () => {
               action.run()
-              el.remove()
+              close(el)
             }
           },
           action.label
         )
       : null,
-    h('button', { class: 'icon-btn', title: t('common.close'), 'aria-label': t('common.close'), onClick: () => el.remove() }, icon('x', 12))
+    h('button', { class: 'icon-btn', title: t('common.close'), 'aria-label': t('common.close'), onClick: () => close(el) }, icon('x', 12))
   )
+  liveToasts.add(key, el)
   toastHost.appendChild(el)
-  setTimeout(() => el.remove(), tone === 'error' ? Math.max(ms, 8000) : ms)
+  arm(el)
 }
 
 /** Copies text; falls back to a hidden textarea where the async clipboard API is blocked. */

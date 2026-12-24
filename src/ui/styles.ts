@@ -406,6 +406,8 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .toasts { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; max-width: min(420px, calc(100vw - 24px)); }
 .toast { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 9px; background: var(--pop); color: var(--pop-fg); border: 1px solid var(--line-strong); box-shadow: var(--shadow); font-size: 12.5px; animation: pop-in .14s ease-out; }
 .toast-text { flex: 1; min-width: 0; }
+.toast-count { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--line-strong); font-size: 11px; font-variant-numeric: tabular-nums; }
+.toast-count[hidden] { display: none; }
 .toast-success .icon:first-child { color: var(--green); }
 .toast-error .icon:first-child { color: var(--red); }
 /* Floating surfaces slide in but never fade: a first frame (or a screenshot) is never see-through. */

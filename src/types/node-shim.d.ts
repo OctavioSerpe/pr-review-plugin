@@ -86,6 +86,8 @@ declare module 'node:fs/promises' {
   ): Promise<{ name: string; isDirectory(): boolean; isFile(): boolean }[]>
   export function readdir(path: string): Promise<string[]>
   export function mkdtemp(prefix: string): Promise<string>
+  export function copyFile(src: string, dest: string): Promise<void>
+  export function chmod(path: string, mode: number): Promise<void>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export const constants: { X_OK: number; F_OK: number; R_OK: number }
 }

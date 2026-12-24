@@ -53,9 +53,9 @@ test('send all now: one message with every text and attachment, duplicates once'
 })
 
 test('send all now keeps every attachment: what does not fit waits for the next turn', () => {
-  const big = (i: number) => image(`img${i}.png`, 300_000)
+  const big = (i: number) => image(`img${i}.png`, 8_000_000)
   const items = [0, 1, 2, 3].map((i) => ({ id: String(i), text: `m${i}`, attachments: [big(i)] }))
-  // 850 000 characters of uploads per message: two 300 000 images fit, three do not.
+  // 20 000 000 characters of uploads per message: two 8 000 000 images fit, three do not.
   assert.equal(batchSize(items), 2)
   assert.equal(batchSize(items.slice(0, 1)), 1)
   assert.equal(batchSize([]), 0)

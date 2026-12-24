@@ -6,7 +6,7 @@ import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, 
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, fileIcon, h, icon, relTime, replace, scrollWithin } from './dom.ts'
-import { copyText, errorText, request, toast } from './bridge.ts'
+import { copyText, errorText, request, RequestError, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { ChatModeStore, type ModeStorage } from './chatMode.ts'
 import { ModeMenu, modeIcon } from './modeMenu.ts'
@@ -17,6 +17,14 @@ import { afterPaint } from './uiState.ts'
 import { matchFiles, mentionAt } from './review.ts'
 import { formatBytes, openLightbox } from './images.ts'
 import { imageUrl, pastedName, readUpload, textKept, uniqueName, UploadError } from './uploads.ts'
+import { Stager } from './stager.ts'
+
+/** Uploads go to the worker in chunks before the message (one stager per frame, so an upload
+ *  started in a view outlives it, like the queue). */
+const stager = new Stager({
+  start: (input) => request('chat.uploadStart', input, { timeoutMs: 30_000 }),
+  chunk: (input) => request('chat.uploadChunk', input, { timeoutMs: 30_000 })
+})
 
 export interface ChatFile {
   /** A file path, or `owner/repo#12` for a PR of a group (status `pr`). */
@@ -355,6 +363,7 @@ export class ChatView {
         if (attachment.kind === 'image' && attachment.thumb) this.fullImages.set(attachment.thumb, imageUrl(attachment))
         if (cut) toast(t('chat.uploadCut', { name, size: textKept() }), 'info')
         this.attach(attachment)
+        stager.prefetch(attachment)
       } catch (error) {
         toast(error instanceof UploadError ? error.message : t('chat.uploadFailed', { name, error: errorText(error) }), 'error')
       }
@@ -1094,11 +1103,29 @@ export class ChatView {
     this.renderHead()
     try {
       const mode = chatModes().mode
-      const extra = { ...(attachments.length > 0 ? { attachments } : {}), ...(agent ? { agent } : {}), ...(mode === 'edit' ? { mode } : {}) }
       const batch = this.host.batch
-      const out = batch
-        ? await request('batch.chatSend', { id: batch.id, prs: batch.prs(), text, ...extra }, { timeoutMs: 180_000 })
-        : await request('chat.send', { repo: this.host.repo, number: this.host.number, text, ...extra }, { timeoutMs: 120_000 })
+      const ask = async () => {
+        // Images and files go first, in chunks; the message carries only their ids.
+        if (uploads.length > 0 && this.run) {
+          this.run.activity = t('chat.uploading')
+          this.queuePaint()
+        }
+        const wired = await stager.wire(attachments)
+        if (this.run?.activity === t('chat.uploading')) this.run.activity = t('chat.preparing')
+        const extra = { ...(wired.length > 0 ? { attachments: wired } : {}), ...(agent ? { agent } : {}), ...(mode === 'edit' ? { mode } : {}) }
+        return batch
+          ? await request('batch.chatSend', { id: batch.id, prs: batch.prs(), text, ...extra }, { timeoutMs: 180_000 })
+          : await request('chat.send', { repo: this.host.repo, number: this.host.number, text, ...extra }, { timeoutMs: 120_000 })
+      }
+      let out: Awaited<ReturnType<typeof ask>>
+      try {
+        out = await ask()
+      } catch (error) {
+        // The worker lost the uploads (it restarted): send them again, once.
+        if (!(error instanceof RequestError && error.code === 'conflict' && uploads.length > 0)) throw error
+        stager.forget(uploads)
+        out = await ask()
+      }
       const idx = this.messages.indexOf(optimistic)
       if (idx >= 0) this.messages[idx] = out.message
       if (this.run && !this.run.runId) {
@@ -1127,6 +1154,8 @@ export class ChatView {
       }
       this.renderList()
       this.renderFoot()
+      // A failed message uploads its files again next time (the worker may have dropped them).
+      stager.forget(uploads)
       toast(t('chat.askFailed', { error: errorText(error) }), 'error')
     }
   }

@@ -5,7 +5,8 @@ import { isCommentKind, ownsComment, type CommentKind } from './shared/comments.
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentChoice, AgentId, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
-import { cutText, isUpload, uploadName, uploadWeight, UPLOAD_IMAGE_MAX, UPLOAD_IMAGE_TYPES, UPLOAD_MAX_FILES, UPLOAD_THUMB_MAX, UPLOAD_TOTAL_MAX } from './shared/attach.ts'
+import { isUpload, uploadName, UPLOAD_MAX_FILES } from './shared/attach.ts'
+import { UploadStore } from './worker/uploads.ts'
 import { parseDiff } from './shared/diff.ts'
 import { intlLocale, lang, resolveLang, setLang, t, workerLocale, type MessageKey } from './shared/i18n.ts'
 import {
@@ -203,32 +204,25 @@ function validComment(c: InlineCommentInput): InlineCommentInput {
   }
 }
 
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
-
-/** An image (known type, real base64, within the size limit) or a text file, or null. */
-export function validUpload(raw: Partial<ChatAttachment>): ChatAttachment | null {
+/** An image or text file the frame sent in chunks and names by `attachmentId`, as the worker
+ *  staged it; null without an id (bytes inside a message are never taken). Throws a `conflict`
+ *  when the upload is unknown or expired (a restarted worker), so the frame sends it again. */
+export function validUpload(raw: Partial<ChatAttachment>, uploads: UploadStore | null): ChatAttachment | null {
   const name = uploadName(String(raw.path ?? ''))
-  if (raw.kind === 'image') {
-    const mime = UPLOAD_IMAGE_TYPES.find((m) => m === raw.mime)
-    const data = raw.data
-    if (!mime || typeof data !== 'string' || !data || data.length > UPLOAD_IMAGE_MAX || !BASE64.test(data)) return null
-    const thumb = typeof raw.thumb === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(raw.thumb) && raw.thumb.length <= UPLOAD_THUMB_MAX ? raw.thumb : null
-    return { kind: 'image', path: name, mime, data, ...(thumb ? { thumb } : {}) }
+  if ((raw.kind !== 'image' && raw.kind !== 'text') || typeof raw.attachmentId !== 'string' || !raw.attachmentId) return null
+  const staged = uploads?.use(raw.attachmentId, raw.kind) ?? null
+  if (!staged) fail('conflict', t('w.uploadGone', { name }))
+  if (staged.kind === 'image') {
+    return { kind: 'image', path: staged.name, mime: staged.mime, file: staged.file, attachmentId: staged.id, ...(staged.thumb ? { thumb: staged.thumb } : {}) }
   }
-  if (raw.kind === 'text') {
-    if (typeof raw.code !== 'string') return null
-    const size = Number.isInteger(raw.size) && (raw.size as number) >= 0 ? (raw.size as number) : raw.code.length
-    return { kind: 'text', path: name, code: cutText(raw.code.replace(/\u0000/g, '')), size }
-  }
-  return null
+  return { kind: 'text', path: staged.name, code: staged.text ?? '', size: staged.bytes, attachmentId: staged.id }
 }
 
 /** Attachments as the frame sent them, trimmed to sane sizes; anything malformed is dropped. */
-export function validAttachments(value: unknown): ChatAttachment[] {
+export function validAttachments(value: unknown, uploads: UploadStore | null = null): ChatAttachment[] {
   if (!Array.isArray(value)) return []
   const out: ChatAttachment[] = []
-  let uploads = 0
-  let weight = 0
+  let count = 0
   for (const raw of value.slice(0, MAX_ATTACHMENTS) as Partial<ChatAttachment>[]) {
     if (!raw || typeof raw.path !== 'string' || !raw.path || raw.path.length > 1000) continue
     if (raw.kind === 'file') {
@@ -236,10 +230,10 @@ export function validAttachments(value: unknown): ChatAttachment[] {
       continue
     }
     if (raw.kind === 'image' || raw.kind === 'text') {
-      const upload = validUpload(raw)
-      if (!upload || uploads >= UPLOAD_MAX_FILES || weight + uploadWeight(upload) > UPLOAD_TOTAL_MAX) continue
-      uploads++
-      weight += uploadWeight(upload)
+      if (count >= UPLOAD_MAX_FILES) continue
+      const upload = validUpload(raw, uploads)
+      if (!upload) continue
+      count++
       out.push(upload)
       continue
     }
@@ -343,6 +337,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   const github = new GitHub({ run: deps.run, gh })
   const repos = new Repos({ orca, run: deps.run, git })
   const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent, claudeFiles: () => readClaudeFiles(deps.claudeConfigDir ?? claudeConfigDir()) })
+  // Pasted, dropped or picked files, sent in chunks before the message that names them.
+  const uploads = new UploadStore({ root: deps.uploadsRoot })
   const chat = new ChatManager({
     orca,
     spawn: deps.spawn,
@@ -1241,7 +1237,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const number = numberOf(input)
       const slug = repoSlug(ref)
       const text = textOf(input.text, 'message', 40_000)
-      const attachments = validAttachments(input.attachments)
+      const attachments = validAttachments(input.attachments, uploads)
       if (input.selection && typeof input.selection === 'object') {
         attachments.push(...validAttachments([{ ...input.selection, kind: 'lines', endLine: input.selection.endLine }]))
       }
@@ -1297,6 +1293,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         ...(list.error ? { error: list.error } : {})
       }
     }),
+
+    orca.panels.handle('chat.uploadStart', async (input) => uploads.start(input)),
+
+    orca.panels.handle('chat.uploadChunk', async (input) => uploads.chunk(input)),
 
     orca.panels.handle('chat.cancel', async (input) => ({
       ok: typeof input.runId === 'string' ? chat.cancel(input.runId) : false
@@ -1379,7 +1379,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const choice = validChoice(input.agent)
       if (input.agent && !choice) fail('invalid_params', t('w.badAgent'))
       // PRs of the group mentioned with @, plus pasted or dropped images and text files.
-      const attachments = validAttachments(input.attachments).filter((a) => isUpload(a) || (a.kind === 'file' && parseMention(a.path)))
+      const attachments = validAttachments(input.attachments, uploads).filter((a) => isUpload(a) || (a.kind === 'file' && parseMention(a.path)))
       const entries = await batchEntries(prs)
       const mentioned = new Set(attachments.filter((a) => a.kind === 'file').map((a) => a.path.toLowerCase()))
       const mentions = mentionContext(entries.filter((e) => mentioned.has(`${e.slug}#${e.number}`.toLowerCase())))

@@ -8,6 +8,8 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, hostError, mockHost, mountWorker, test, type MockHost } from 'orca/testing'
 import { intlLocale, lang, resolveLang, setLang, workerLocale } from './shared/i18n.ts'
 import { activateWith, diffPage, LOCALE_KEY, validAttachments, validUpload } from './worker.ts'
+import { UploadStore } from './worker/uploads.ts'
+import { UPLOAD_CHUNK_SIZE } from './shared/attach.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
@@ -1172,26 +1174,71 @@ test('antigravity gets its prompt as a stream-json line and the effort folded in
 const PNG_B64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).toString('base64')
 const THUMB = 'data:image/jpeg;base64,/9j/4AAQ'
 
-test('pasted images and text files are checked: known image types, real base64, size limits', () => {
-  assert.deepEqual(validUpload({ kind: 'image', path: 'dir/shot.png', mime: 'image/png', data: PNG_B64, thumb: THUMB }), { kind: 'image', path: 'shot.png', mime: 'image/png', data: PNG_B64, thumb: THUMB })
-  assert.equal(validUpload({ kind: 'image', path: 'a.svg', mime: 'image/svg+xml', data: PNG_B64 }), null, 'no SVG')
-  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: 'not base64!' }), null)
-  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: 'A'.repeat(600_004) }), null, 'over the limit')
-  assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: PNG_B64, thumb: 'javascript:alert(1)' })?.thumb, undefined)
-  const text = validUpload({ kind: 'text', path: 'build.log', code: `a\u0000b${'x'.repeat(200_000)}`, size: 200_003 })
-  assert.equal(text?.code?.startsWith('ab'), true)
-  assert.ok((text?.code?.length ?? 0) <= 100_000, 'a long file is cut')
-  assert.equal(text?.size, 200_003)
-  assert.equal(validUpload({ kind: 'text', path: 'x.log' }), null)
+/** A PNG of `bytes` bytes (its signature, then a pattern): big enough to need many chunks. */
+function bigPng(bytes: number): string {
+  const out = new Uint8Array(bytes)
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  for (let i = 8; i < bytes; i++) out[i] = (i * 31 + (i >> 7)) & 0xff
+  return Buffer.from(out).toString('base64')
+}
 
-  const many = validAttachments(Array.from({ length: 9 }, (_, i) => ({ kind: 'image', path: `${i}.png`, mime: 'image/png', data: PNG_B64 })))
-  assert.equal(many.length, 6, 'at most 6 uploads per message')
-  const heavy = validAttachments([1, 2].map((i) => ({ kind: 'image', path: `${i}.png`, mime: 'image/png', data: 'A'.repeat(500_000) })))
-  assert.equal(heavy.length, 1, 'the second would pass the per-message total')
-  assert.equal(validAttachments([{ kind: 'file', path: 'src/a.ts' }, { kind: 'text', path: 'n.md', code: '# hi' }]).length, 2)
+type Mounted = { request(name: string, input?: unknown): Promise<unknown> }
+
+/** Sends an upload the way the frame does (chat.uploadStart, then chunks); answers its id. */
+async function stageVia(mounted: Mounted, upload: { kind: 'image' | 'text'; name: string; data: string; mime?: string; thumb?: string }): Promise<string> {
+  const parts: string[] = []
+  for (let i = 0; i < upload.data.length; i += UPLOAD_CHUNK_SIZE) parts.push(upload.data.slice(i, i + UPLOAD_CHUNK_SIZE))
+  if (parts.length === 0) parts.push('')
+  const { attachmentId } = (await mounted.request('chat.uploadStart', {
+    kind: upload.kind,
+    name: upload.name,
+    ...(upload.mime ? { mime: upload.mime } : {}),
+    size: upload.data.length,
+    chunks: parts.length,
+    ...(upload.thumb ? { thumb: upload.thumb } : {})
+  })) as { attachmentId: string }
+  for (const [index, data] of parts.entries()) await mounted.request('chat.uploadChunk', { attachmentId, index, data })
+  return attachmentId
+}
+
+test('uploads are taken only by attachmentId, from what the worker staged; bytes inside a message never are', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'prr-up-'))
+  try {
+    const store = new UploadStore({ root })
+    const mounted: Mounted = {
+      request: async (name, input) => (name === 'chat.uploadStart' ? store.start(input) : store.chunk(input))
+    }
+    const id = await stageVia(mounted, { kind: 'image', name: 'dir/shot.png', data: PNG_B64, mime: 'image/png', thumb: THUMB })
+    const image = validUpload({ kind: 'image', path: 'dir/shot.png', mime: 'image/png', attachmentId: id }, store)
+    assert.equal(image?.kind, 'image')
+    assert.equal(image?.path, 'shot.png')
+    assert.equal(image?.mime, 'image/png')
+    assert.equal(image?.thumb, THUMB)
+    assert.equal(image?.data, undefined, 'no bytes in the attachment: the saved file stands for them')
+    assert.ok(image?.file?.startsWith(root))
+    assert.equal((await readFile(image!.file!, 'utf8').then(() => true)), true)
+
+    assert.equal(validUpload({ kind: 'image', path: 'a.png', mime: 'image/png', data: PNG_B64 }, store), null, 'inline base64 is not taken')
+    const gone = (error: unknown) => (error as { code?: string }).code === 'conflict'
+    assert.throws(() => validUpload({ kind: 'image', path: 'a.png', attachmentId: 'nope' }, store), gone)
+    assert.throws(() => validUpload({ kind: 'text', path: 'shot.png', attachmentId: id }, store), gone)
+
+    const textId = await stageVia(mounted, { kind: 'text', name: 'build.log', data: Buffer.from(`a\u0000b${'x'.repeat(200_000)}`, 'utf8').toString('base64') })
+    const text = validUpload({ kind: 'text', path: 'build.log', attachmentId: textId }, store)
+    assert.equal(text?.code?.startsWith('ab'), true)
+    assert.ok((text?.code?.length ?? 0) <= 100_000, 'a long file is cut')
+    assert.equal(text?.size, 200_003)
+
+    const ids = await Promise.all(Array.from({ length: 9 }, (_, i) => stageVia(mounted, { kind: 'image', name: `${i}.png`, data: PNG_B64, mime: 'image/png' })))
+    const many = validAttachments(ids.map((attachmentId, i) => ({ kind: 'image', path: `${i}.png`, attachmentId })), store)
+    assert.equal(many.length, 6, 'at most 6 uploads per message')
+    assert.equal(validAttachments([{ kind: 'file', path: 'src/a.ts' }, { kind: 'text', path: 'n.md', attachmentId: textId }], store).length, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
-test('chat.send saves pasted images for the agent and puts text files in the prompt; history keeps only names and thumbnails', async () => {
+test('chat.send takes a Retina-sized screenshot sent in chunks: the message carries only its id, history only a thumbnail', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'prr-up-'))
   const w = worker([...PR_ROUTES, ...gitRoutes(), [/^codex debug models$/, CODEX_CATALOG]], {
     host: workspaceHost(),
@@ -1204,17 +1251,23 @@ test('chat.send saves pasted images for the agent and puts text files in the pro
   })
   try {
     const mounted = await w.mount()
-    const sent = await mounted.request('chat.send', {
+    const big = bigPng(2_400_000)
+    assert.ok(big.length > 3_000_000, 'several MB of base64, far past the bridge limit in one request')
+    const imageId = await stageVia(mounted, { kind: 'image', name: 'image.png', data: big, mime: 'image/png', thumb: THUMB })
+    const textId = await stageVia(mounted, { kind: 'text', name: 'server.log', data: Buffer.from('GET /v1 500\nTypeError: boom', 'utf8').toString('base64') })
+    const input = {
       repo: REPO,
       number: 7,
       text: 'Why does this fail?',
       agent: { agent: 'codex', model: null, effort: null },
       attachments: [
-        { kind: 'image', path: 'image.png', mime: 'image/png', data: PNG_B64, thumb: THUMB },
-        { kind: 'text', path: 'server.log', code: 'GET /v1 500\nTypeError: boom', size: 30 },
+        { kind: 'image', path: 'image.png', mime: 'image/png', attachmentId: imageId },
+        { kind: 'text', path: 'server.log', attachmentId: textId },
         { kind: 'file', path: 'src/a.ts' }
       ]
-    })
+    }
+    assert.ok(JSON.stringify(input).length < 1_000, 'the message itself is a few hundred bytes')
+    const sent = await mounted.request('chat.send', input as never)
     assert.equal(sent.message.context, 'src/a.ts', 'file and line chips stay the context')
     assert.deepEqual(sent.message.uploads, [{ kind: 'image', name: 'image.png', thumb: THUMB }, { kind: 'text', name: 'server.log' }])
     await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
@@ -1222,20 +1275,29 @@ test('chat.send saves pasted images for the agent and puts text files in the pro
     const image = child.args.find((a) => a.startsWith('--image='))?.slice('--image='.length) ?? ''
     assert.ok(image.startsWith(root), 'saved under the uploads folder')
     assert.equal(path.basename(image), '1-image.png')
-    assert.equal(((await (readFile as unknown as (p: string) => Promise<{ toString(e: string): string }>)(image)).toString('base64')), PNG_B64)
+    assert.equal(((await (readFile as unknown as (p: string) => Promise<{ toString(e: string): string }>)(image)).toString('base64')), big, 'the chunks put back together byte for byte')
     assert.ok(child.input.includes(`- \`image.png\`: ${image}`), 'the path is in the prompt too')
     assert.ok(child.input.includes('## File the user attached: `server.log`'))
     assert.ok(child.input.includes('TypeError: boom'))
     assert.ok(child.input.indexOf('server.log') < child.input.indexOf('## Question'))
     const history = await mounted.request('chat.history', { repo: REPO, number: 7 })
-    assert.ok(!JSON.stringify(history).includes(PNG_B64), 'no image bytes in history')
-    assert.ok(!JSON.stringify(history).includes('TypeError: boom'), 'no file content in history')
+    const stored = JSON.stringify(history)
+    assert.ok(!stored.includes(big.slice(0, 2_000)), 'no image bytes in history')
+    assert.ok(!stored.includes('TypeError: boom'), 'no file content in history')
+    assert.ok(stored.length < 15_000, 'the saved chat stays small')
     assert.deepEqual(history.messages[0].uploads?.map((u) => u.name), ['image.png', 'server.log'])
 
     // The next turn's recap (another agent) names what was attached.
     await mounted.request('chat.send', { repo: REPO, number: 7, text: 'And now?' })
     await until(() => mounted.posts.filter((p) => p.event === 'chat.done' || p.event === 'chat.error').length === 2)
     assert.ok(w.spawner.children[1].input.includes('[about src/a.ts; attached image.png, server.log]'))
+
+    // An id the worker no longer has (it restarted) asks the frame to send the file again.
+    const gone = await mounted.request('chat.send', { ...input, attachments: [{ kind: 'image', path: 'x.png', attachmentId: 'lost' }] } as never).then(
+      () => null,
+      (error: { code?: string }) => error
+    )
+    assert.equal(gone?.code, 'conflict')
     await mounted.deactivate()
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -1254,11 +1316,13 @@ test('claude gets --add-dir for pasted images, and the group chat takes uploads 
   })
   try {
     const mounted = await w.mount()
+    const imageId = await stageVia(mounted, { kind: 'image', name: 'ui.png', data: PNG_B64, mime: 'image/png' })
+    const textId = await stageVia(mounted, { kind: 'text', name: 'notes.md', data: Buffer.from('# Notes', 'utf8').toString('base64') })
     await mounted.request('batch.chatSend', {
       id: 'b9',
       prs: [{ owner: 'octo', repo: 'demo', number: 7 }],
       text: 'Does the screenshot match?',
-      attachments: [{ kind: 'image', path: 'ui.png', mime: 'image/png', data: PNG_B64 }, { kind: 'text', path: 'notes.md', code: '# Notes' }]
+      attachments: [{ kind: 'image', path: 'ui.png', mime: 'image/png', attachmentId: imageId }, { kind: 'text', path: 'notes.md', attachmentId: textId }]
     })
     await until(() => mounted.posts.some((p) => p.event === 'chat.done'))
     const child = w.spawner.children[0]

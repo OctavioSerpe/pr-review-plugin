@@ -14,21 +14,56 @@ export function attachmentShortLabel(a: ChatAttachment): string {
   return attachmentLabel({ ...a, path: base })
 }
 
-// Local images and text files. Orca's bridge carries at most 1 MiB per request, so one message's
-// uploads stay well under it (the rest of the request is small).
+// Local images and text files. Orca's bridge refuses big requests (`too_large`), so an upload never
+// rides inside `chat.send`: the frame first sends it to the worker in small chunks
+// (`chat.uploadStart` + `chat.uploadChunk`), and the message carries only its `attachmentId`.
 
 /** Image types every agent CLI reads. */
 export const UPLOAD_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
-/** One image, as base64 characters (about 450 KB of bytes). */
-export const UPLOAD_IMAGE_MAX = 600_000
+/** One image, as base64 characters (about 3.6 MiB of bytes, under every agent's image limit). */
+export const UPLOAD_IMAGE_MAX = 5_000_000
 /** One text file's content, in characters (longer files keep their start and end). */
 export const UPLOAD_TEXT_MAX = 100_000
-/** A thumbnail data URL, in characters. */
-export const UPLOAD_THUMB_MAX = 16_000
+/** A thumbnail data URL, in characters (what the saved history keeps of an image). */
+export const UPLOAD_THUMB_MAX = 15_000
 /** Every upload of one message together, in characters. */
-export const UPLOAD_TOTAL_MAX = 850_000
+export const UPLOAD_TOTAL_MAX = 20_000_000
 /** Images and text files per message. */
 export const UPLOAD_MAX_FILES = 6
+/** Base64 characters per `chat.uploadChunk` request: far below the bridge's 256 KiB. */
+export const UPLOAD_CHUNK_SIZE = 120_000
+/** The most one staged upload may weigh, in bytes once decoded. */
+export const UPLOAD_FILE_MAX_BYTES = 10 * 1024 * 1024
+
+/** Base64 characters for `bytes` bytes. */
+export function base64Length(bytes: number): number {
+  return Math.ceil(bytes / 3) * 4
+}
+
+/** How many chunks an upload of `size` characters takes (an empty file: one empty chunk). */
+export function chunkCount(size: number, chunk = UPLOAD_CHUNK_SIZE): number {
+  return Math.max(1, Math.ceil(size / chunk))
+}
+
+/** The length chunk `index` of an upload of `size` characters must have. */
+export function chunkLength(size: number, index: number, chunk = UPLOAD_CHUNK_SIZE): number {
+  const count = chunkCount(size, chunk)
+  if (index < 0 || index >= count) return 0
+  return index < count - 1 ? chunk : size - chunk * (count - 1)
+}
+
+/** A string cut into chunks of `chunk` characters, in order (an empty one: one empty chunk). */
+export function chunksOf(text: string, chunk = UPLOAD_CHUNK_SIZE): string[] {
+  if (!text) return ['']
+  const out: string[] = []
+  for (let i = 0; i < text.length; i += chunk) out.push(text.slice(i, i + chunk))
+  return out
+}
+
+/** A thumbnail data URL the history may keep (JPEG, PNG or WebP, within the budget), or null. */
+export function safeThumb(value: unknown): string | null {
+  return typeof value === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) && value.length <= UPLOAD_THUMB_MAX ? value : null
+}
 
 export function isUpload(a: ChatAttachment): boolean {
   return a.kind === 'image' || a.kind === 'text'

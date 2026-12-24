@@ -1,6 +1,6 @@
 // Local images and text files for the agent chat (pasted, dropped or picked with the paperclip).
-// Images shrink until they fit the bridge budget, and each gets a small thumbnail for chips and the
-// sent message. Text files are read as text; a long one keeps its start and its end.
+// Images shrink until they fit the per-image budget, and each gets a small thumbnail (about 200 px,
+// under 15 KB) for chips and the saved message. The bytes go to the worker in chunks (stager.ts). Text files are read as text; a long one keeps its start and its end.
 import type { ChatAttachment } from '../protocol.ts'
 import { cutText, uploadName, UPLOAD_IMAGE_MAX, UPLOAD_IMAGE_TYPES, UPLOAD_TEXT_MAX, UPLOAD_THUMB_MAX } from '../shared/attach.ts'
 import { t } from '../shared/i18n.ts'
@@ -11,7 +11,7 @@ const MAX_IMAGE_FILE = 25 * 1024 * 1024
 const MAX_TEXT_FILE = 5 * 1024 * 1024
 /** The longest side an image keeps when it has to shrink. */
 const MAX_SIDE = 2000
-const THUMB_SIDE = 160
+const THUMB_SIDE = 200
 
 /** Text files by extension, for files the browser gives no `text/` type (logs, code, configs). */
 const TEXT_EXT = new Set(
@@ -97,7 +97,7 @@ function encode(canvas: HTMLCanvasElement, type: string, quality?: number): Prom
 
 /** A JPEG thumbnail on white (transparent PNGs stay readable), within the thumbnail budget. */
 async function thumbnail(bitmap: ImageBitmap): Promise<string | undefined> {
-  for (const side of [THUMB_SIDE, 112, 80]) {
+  for (const side of [THUMB_SIDE, 160, 112, 80]) {
     const src = canvasOf(bitmap, side)
     const canvas = document.createElement('canvas')
     canvas.width = src.width

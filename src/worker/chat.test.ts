@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { activityLabel, addStep, attachmentLabel, buildPrompt, conversationRecap, createStreamParser, INSTRUCTIONS_MAX, MAX_RUN_STEPS, MAX_SAVED_STEPS, savedSteps, systemPrompt, withInstructions } from './chat.ts'
+import { activityLabel, addStep, attachmentLabel, buildPrompt, conversationRecap, createStreamParser, HISTORY_THUMBS_MAX, INSTRUCTIONS_MAX, MAX_RUN_STEPS, MAX_SAVED_STEPS, savedSteps, systemPrompt, trimThumbs, withInstructions } from './chat.ts'
 import { attachmentShortLabel } from '../shared/attach.ts'
 import { summarizeChecks } from './checks.ts'
 import { setLang } from '../shared/i18n.ts'
@@ -193,4 +193,21 @@ test('reviewInstructions: appended as their own section, trimmed and capped; not
   assert.ok(out.endsWith('\n\n## Custom review instructions from the user\nFollow these in every answer, unless the user asks otherwise in the chat:\nReply in Spanish.\nCheck migrations.'))
   const huge = withInstructions(base, 'y'.repeat(INSTRUCTIONS_MAX + 500))
   assert.equal(huge.length - base.length, withInstructions(base, 'y'.repeat(INSTRUCTIONS_MAX)).length - base.length)
+})
+
+test('the saved chat keeps thumbnails only for the newest uploads, within a budget', () => {
+  const thumb = `data:image/jpeg;base64,${'A'.repeat(14_000)}`
+  const messages = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i),
+    role: 'user' as const,
+    text: `m${i}`,
+    ts: i,
+    uploads: [{ kind: 'image' as const, name: `${i}.png`, thumb }]
+  }))
+  const kept = trimThumbs(messages)
+  const withThumb = kept.filter((m) => m.uploads?.[0].thumb).map((m) => m.id)
+  assert.deepEqual(withThumb, ['4', '5', '6', '7', '8', '9'], 'the newest six fit in the budget')
+  assert.deepEqual(kept[0].uploads, [{ kind: 'image', name: '0.png' }], 'older ones keep their name')
+  assert.ok(JSON.stringify(kept).length < HISTORY_THUMBS_MAX + 4_000)
+  assert.equal(messages[0].uploads[0].thumb, thumb, 'the input is left alone')
 })

@@ -267,13 +267,19 @@ export interface ChatAttachment {
   /** The exact code of the lines (or a hunk as diff text); for a text file, its content. */
   code?: string
   hunkHeader?: string
-  /** An image's bytes as base64, without the `data:` prefix. */
+  /** An image's bytes as base64, without the `data:` prefix (in the frame only: messages carry
+   *  `attachmentId` instead). */
   data?: string
+  /** A local image or text file the frame already sent in chunks (`chat.uploadStart`). */
+  attachmentId?: string
+  /** Worker only: where a staged image was saved (never taken from a frame). */
+  file?: string
   /** An image's type: image/png, image/jpeg, image/gif or image/webp. */
   mime?: string
   /** A small JPEG data URL of an image, for chips and the sent message. */
   thumb?: string
-  /** A text file's original size in bytes (it may arrive cut). */
+  /** A text file's original size in bytes (it may arrive cut). In the frame, a text file's
+   *  content is `code`; messages carry `attachmentId` instead. */
   size?: number
 }
 
@@ -594,6 +600,18 @@ declare module 'orca' {
         mode?: ChatMode
       }
       output: { runId: string; key: string; message: ChatMessage; by: AgentStamp }
+    }
+    /** Starts sending a local image or text file in chunks (`size` base64 characters in
+     *  `chunks` chunks of UPLOAD_CHUNK_SIZE), so no request comes near the bridge's size limit.
+     *  `chat.send` / `batch.chatSend` then name it by `attachmentId`. */
+    'chat.uploadStart': {
+      input: { kind: 'image' | 'text'; name: string; mime?: string; size: number; chunks: number; thumb?: string }
+      output: { attachmentId: string }
+    }
+    /** One chunk of an upload (base64, any order, retries allowed); the last one completes it. */
+    'chat.uploadChunk': {
+      input: { attachmentId: string; index: number; data: string }
+      output: { received: number; complete: boolean }
     }
     /** Agent CLIs found on this host. */
     'chat.agents': { input: { refresh?: boolean }; output: { agents: AgentInfo[] } }

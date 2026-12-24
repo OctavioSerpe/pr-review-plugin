@@ -306,6 +306,29 @@ function stampWithReported(by: AgentStamp, reported: string | null): AgentStamp 
 
 const MAX_MESSAGES = 120
 const MAX_MESSAGE_CHARS = 120_000
+/** Thumbnails the saved chat keeps, in characters over every message (the newest first); older
+ *  uploads keep only their name, so screenshots never swell `orca.storage`. */
+export const HISTORY_THUMBS_MAX = 90_000
+
+/** Messages with thumbnails only on the newest uploads, within `budget` characters. */
+export function trimThumbs(messages: ChatMessage[], budget = HISTORY_THUMBS_MAX): ChatMessage[] {
+  let used = 0
+  const out = messages.slice()
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i]
+    if (!m.uploads?.some((u) => u.thumb)) continue
+    const uploads = m.uploads.map((u) => {
+      if (!u.thumb) return u
+      if (used + u.thumb.length <= budget) {
+        used += u.thumb.length
+        return u
+      }
+      return { kind: u.kind, name: u.name }
+    })
+    out[i] = { ...m, uploads }
+  }
+  return out
+}
 const MAX_POST_CHARS = 60_000
 const RUN_TIMEOUT_MS = 15 * 60_000
 
@@ -421,8 +444,8 @@ export class ChatManager {
   }
 
   private async save(key: string, history: ChatHistory): Promise<void> {
-    const messages = history.messages.slice(-MAX_MESSAGES).map((m) =>
-      m.text.length > MAX_MESSAGE_CHARS ? { ...m, text: `${m.text.slice(0, MAX_MESSAGE_CHARS)}\n…` } : m
+    const messages = trimThumbs(
+      history.messages.slice(-MAX_MESSAGES).map((m) => (m.text.length > MAX_MESSAGE_CHARS ? { ...m, text: `${m.text.slice(0, MAX_MESSAGE_CHARS)}\n…` } : m))
     )
     await this.deps.orca.storage.set(key, { ...history, messages } as unknown as never)
   }
