@@ -7,9 +7,10 @@ import { t, tn } from './shared/i18n.ts'
 import { batchPrSlug, extractPrRefs, MAX_BATCH_PRS, parseAnyPointer } from './shared/keys.ts'
 import { promoteToBatch } from './shared/promote.ts'
 import { BatchView } from './ui/batchView.ts'
-import { errorText, reportLocale, request, toast, watchTheme, wireLinks } from './ui/bridge.ts'
+import { errorText, reportLocale, toast, watchTheme, wireLinks } from './ui/bridge.ts'
 import { h, icon } from './ui/dom.ts'
 import { watchImages } from './ui/images.ts'
+import { openPrTabs } from './ui/openTarget.ts'
 import { PrView } from './ui/prView.ts'
 import { injectStyles } from './ui/styles.ts'
 import { uiStates } from './ui/uiState.ts'
@@ -53,7 +54,8 @@ async function addPrs(text: string): Promise<boolean> {
   }
   const prs = out.pointer.prs.map((p) => ({ repo: batchPrSlug(p), number: p.number }))
   if (session.readOnly) {
-    const opened = await request('batch.open', { prs, mode: 'hub' }, { timeoutMs: 120_000 })
+    const opened = await openPrTabs({ prs, mode: 'hub' })
+    if (opened.asked) return false
     if (!opened.opened) {
       toast(opened.reason ?? t('panel.tabFailed'), 'error')
       return false

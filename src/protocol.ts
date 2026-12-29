@@ -460,6 +460,22 @@ export interface PrRefWire {
   number: number
 }
 
+/** A workspace a tab can go to. `server`: the paired Orca server it is on, by id. */
+export interface OpenTarget {
+  workspaceId: string
+  server?: string
+}
+
+/** One answer to "where should this open?". */
+export interface OpenChoice extends OpenTarget {
+  name: string
+  branch: string | null
+  /** The machine it is on; null: this one. */
+  host: string | null
+  /** The PR is linked to it, or it is of the PR's repository: these come first. */
+  match: 'linked' | 'repo' | null
+}
+
 export interface OpenManyOutput {
   opened: boolean
   /** One PR opened directly, a Batch Hub, or one tab per PR. */
@@ -471,6 +487,11 @@ export interface OpenManyOutput {
   noWorkspace?: boolean
   path?: string
   workspaceId?: string
+  /** Nowhere to go without asking: ask, then send `rest` again with a `target`. */
+  choices?: OpenChoice[]
+  rest?: PrRefWire[]
+  /** Opened in this workspace, which is not on screen. */
+  unseen?: string
 }
 
 declare module 'orca' {
@@ -603,13 +624,14 @@ declare module 'orca' {
       input: { repo: string; number: number; draft: boolean }
       output: { ok: true; pr: PrDetail | null }
     }
-    /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` (a pasted
-     *  link, a click in the panel's list) follows the `openLocation` setting: a local workspace of
-     *  the PR's repo when it says so and there is one; the default keeps the focused workspace.
-     *  `noWorkspace` means Orca has no local workspace at all. */
+    /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` (a
+     *  pasted link, or a PR picked in a list) opens it where the `openLocation` setting says; the
+     *  default takes the workspace on screen, local or remote, then the one the PR is linked to.
+     *  With `choices`, neither worked: ask, and send it again with a `target`. `noWorkspace` means
+     *  there is nothing to choose from. */
     'pr.openEditor': {
-      input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused' }
-      output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean }
+      input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused'; target?: OpenTarget }
+      output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean; choices?: OpenChoice[]; unseen?: string }
     }
     /** The pointer file of a PR Review tab (`kind: 'pr'` with `repo` and `number`, or `'batch'` with
      *  `id`) in `.orca-pr-review/`: the focused workspace first, then the other local ones. `name`
@@ -632,7 +654,7 @@ declare module 'orca' {
     /** Opens several PRs: one directly, more as a Batch Hub or a tab each (`mode`, else the
      *  `multiPrBehavior` setting), where the `openLocation` setting says. */
     'batch.open': {
-      input: { prs: PrRefWire[]; mode?: 'auto' | 'hub' | 'tabs'; title?: string }
+      input: { prs: PrRefWire[]; mode?: 'auto' | 'hub' | 'tabs'; title?: string; target?: OpenTarget }
       output: OpenManyOutput
     }
     /** A group as last edited in its hub; the pointer file's PRs seed a group seen for the first time. */
@@ -740,8 +762,9 @@ declare module 'orca' {
     /** `mode: 'edit'`: the agent could change the PR (comments, commits), so views reload it. */
     'chat.done': { runId: string; key: string; message: ChatMessage; sessionId: string | null; mode?: ChatMode }
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }
-    /** A PR a command could not open in a tab (no local workspace): the panel shows it. */
-    'pr.open': { repo: string; number: number }
+    /** PRs a command could not open in a tab. The panel shows the first one, or with `ask` asks
+     *  where they go. */
+    'pr.open': { repo: string; number: number; ask?: boolean; prs?: PrRefWire[] }
     /** Another login was picked for this repo. */
     'account.changed': { repo: string }
     /** One Batch Hub row as soon as it loaded (or failed). */

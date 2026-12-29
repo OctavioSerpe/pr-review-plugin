@@ -211,7 +211,7 @@
       {
         "key": "openLocation",
         "title": "Where to open PR tabs",
-        "description": "Stay in your current Orca workspace or jump to the PR's matching repository workspace.",
+        "description": "Stay in your current Orca workspace, on this computer or a remote one, or jump to the PR's matching repository workspace. If that can't be done, the workspace linked to the PR is used, or PR Review asks.",
         "type": "string",
         "default": "current",
         "enum": [

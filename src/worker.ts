@@ -5,7 +5,7 @@ import { isCommentKind, ownsComment, type CommentKind } from './shared/comments.
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentChoice, AgentId, AgentWorkspace, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, HandoffContent, HandoffWorkspace, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent, RunningAgent } from './protocol.ts'
+import type { AgentChoice, AgentId, AgentWorkspace, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, HandoffContent, HandoffWorkspace, ImagePayload, InlineCommentInput, MergeMethod, OpenChoice, OpenManyOutput, OpenTarget, PrDetail, PrRefWire, PrSummary, ReviewEvent, RunningAgent } from './protocol.ts'
 import { isUpload, uploadName, UPLOAD_MAX_FILES } from './shared/attach.ts'
 import { UploadStore } from './worker/uploads.ts'
 import { parseDiff } from './shared/diff.ts'
@@ -42,7 +42,7 @@ import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
 import { GhAccounts, tokenEnv } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
-import { findPointerFile, isPointerName, renamePointer, writeBatchPointer, writePointer, type PointerMatch } from './worker/pointer.ts'
+import { batchDrop, findPointerFile, isPointerName, pointerDrop, renamePointer, writeBatchPointer, writePointer, type PointerMatch } from './worker/pointer.ts'
 import {
   BATCH_CONCURRENCY,
   batchContext,
@@ -55,8 +55,9 @@ import {
   type BatchEntry,
   type BatchItem
 } from './worker/batch.ts'
-import { BranchPrs, pickWorkspace, readClipboard, statusUpdate, usableBranch, type BranchPr, type PickReason } from './worker/quick.ts'
-import { isLocal, Repos, type WorkspaceRow } from './worker/repos.ts'
+import { OrcaCli, repoKeyOf, type CliWorkspace, type PointerDrop } from './worker/orcaCli.ts'
+import { BranchPrs, readClipboard, soleLinked, statusUpdate, tabOrder, usableBranch, type BranchPr, type TabPlace } from './worker/quick.ts'
+import { isLocal, normalizeBranch, Repos, UNKNOWN_HOST, type WorkspaceRow } from './worker/repos.ts'
 
 export interface WorkerDeps {
   run: Runner
@@ -83,6 +84,8 @@ export interface WorkerDeps {
   claudeConfigDir?: string
   /** The worker's environment, for an explicit CLAUDE_CONFIG_DIR (tests). */
   env?: Record<string, string | undefined>
+  /** How often and how long to look for a file written on another machine (tests shorten it). */
+  orcaCli?: { pollMs?: number; writeMs?: number }
   /** The read cache's clock (tests move it to expire entries). */
   now?: () => number
 }
@@ -97,22 +100,16 @@ export const LOCALE_KEY = 'prefs:locale'
 const STATUS_POLL_MS = 120_000
 
 export type OpenTabResult =
-  | { opened: true; path: string; workspaceId: string; via: PickReason }
-  | { opened: false; reason: string; noWorkspace?: boolean; path?: string }
+  /** `unseen`: the workspace it opened in, when Orca could not bring the tab to the front. */
+  | { opened: true; path: string; workspaceId: string; unseen?: string }
+  /** `choices`: no place worked without asking, and these are the ones to ask about. */
+  | { opened: false; reason: string; noWorkspace?: boolean; path?: string; choices?: OpenChoice[] }
+
+/** At most this many workspaces to choose from. */
+const MAX_CHOICES = 300
 
 /** What opening several PRs did: one tab, a Batch Hub, or one tab each. */
-export interface OpenManyResult {
-  opened: boolean
-  kind: 'pr' | 'hub' | 'tabs'
-  /** PRs opened (tabs), or in the hub. */
-  count: number
-  /** PRs left out by the tab limit. */
-  skipped?: number
-  reason?: string
-  noWorkspace?: boolean
-  path?: string
-  workspaceId?: string
-}
+export type OpenManyResult = OpenManyOutput
 
 /** The `openLocation` setting: stay in the active workspace, or go to the PR repo's one. */
 export type OpenLocation = 'current' | 'repo'
@@ -168,6 +165,15 @@ function wirePrs(value: unknown): PrRefMatch[] {
 function pointerMatchOf(input: { kind?: unknown; id?: unknown; repo?: unknown; number?: unknown } | undefined): PointerMatch {
   if (input?.kind === 'batch') return { kind: 'batch', id: batchIdOf(input) }
   return { kind: 'pr', repo: repoSlug(refOf(input)), number: numberOf(input) }
+}
+
+const wireRef = (f: PrRefMatch): PrRefWire => ({ repo: repoSlug(f.ref), number: f.number })
+
+/** The workspace picked in a frame, if it sent one. */
+function targetOf(value: unknown): OpenTarget | undefined {
+  const { workspaceId, server } = (value ?? {}) as Partial<OpenTarget>
+  if (typeof workspaceId !== 'string' || !workspaceId || workspaceId.length > 1024) return undefined
+  return { workspaceId, ...(typeof server === 'string' && server ? { server } : {}) }
 }
 
 function refOf(input: { repo?: unknown } | undefined): RepoRef {
@@ -375,8 +381,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     isGitLab
   })
   const repos = new Repos({ orca, run: deps.run, git })
-  const orcaCli = () => resolve(orcaCommand(deps.platform ?? process.platform))
-  const claudeAccounts = new ClaudeAccounts({ run: deps.run, orca: orcaCli, log: (message) => orca.log(message), env: deps.env })
+  const orcaBin = () => resolve(orcaCommand(deps.platform ?? process.platform))
+  const claudeAccounts = new ClaudeAccounts({ run: deps.run, orca: orcaBin, log: (message) => orca.log(message), env: deps.env })
   const catalogs = new Catalogs({
     run: deps.run,
     resolve: resolveAgent,
@@ -423,7 +429,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     return { ...ws, changes: dir ? await repos.changesIn(dir) : null }
   }
 
-  const messenger = new AgentMessenger({ run: deps.run, orca: orcaCli })
+  const messenger = new AgentMessenger({ run: deps.run, orca: orcaBin })
+  const orcaCli = new OrcaCli({ run: deps.run, orca: orcaBin, ...deps.orcaCli })
 
   /** The agents open in these workspaces. Terminals come from Orca's plugin API; chats from the
    *  `orca` command when it works, since the API does not say how to address them. */
@@ -666,62 +673,194 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     void orca.host.call('notifications.show', body ? { title, body } : { title }).catch(() => undefined)
   }
 
-  /** The local workspace a tab goes to. `prefer` says which comes first: one of `ref`'s repo, or
-   *  the focused (active) one; the other, then the first local workspace, are fallbacks. */
-  const pickTarget = async (ref: RepoRef | null, prefer: 'repo' | 'focused') => {
-    const listed = await repos.listWorkspaces()
-    const focused = await repos.focused(listed).catch(() => null)
-    const rows = focused && !listed.some((r) => r.id === focused.id) ? [...listed, focused] : listed
-    let repoIds = new Set<string>()
-    if (ref && !(prefer === 'focused' && focused && isLocal(focused))) {
-      const local = rows.filter(isLocal)
-      const remotes = await Promise.all(local.map((r) => repos.remoteOf(r.path)))
-      repoIds = new Set(local.filter((_, i) => sameRepo(remotes[i], ref)).map((r) => r.id))
-    }
-    return { pick: pickWorkspace({ rows, repoIds, focusedId: focused?.id ?? null, prefer }), focused }
+  // ---------------------------------------------------------------- where a tab goes
+
+  /** A pointer file, for either side of the wire: written here, or typed into a remote shell. */
+  interface TabFile {
+    write: (workspacePath: string) => Promise<{ relPath: string }>
+    drop: PointerDrop
+  }
+  interface TabRequest {
+    /** The repo whose workspaces fit, and the PR's link when it is one PR. */
+    ref: RepoRef | null
+    url?: string
+    prefer: 'repo' | 'focused'
+    /** The person's answer to `choices`. */
+    target?: OpenTarget
+  }
+  /** A workspace, and how to reach it when it is not on this machine. */
+  interface Spot {
+    row: WorkspaceRow
+    remote: CliWorkspace | null
   }
 
-  /** Opens a written pointer file in its workspace, showing that workspace first. */
-  const showPointer = async (
-    row: WorkspaceRow,
-    focused: WorkspaceRow | null,
-    relPath: string,
-    via: PickReason
-  ): Promise<OpenTabResult> => {
-    if (focused?.id !== row.id) {
-      // Show the workspace that gets the tab, so the tab is not opened out of sight.
-      await orca.host.call('workspace.open', { workspaceId: row.id }).catch(() => undefined)
+  /** On a paired Orca server: not in `workspace.list`, or (from host API 1.11) listed as `runtime:`. */
+  const onServer = (row: WorkspaceRow) => row.hostId === UNKNOWN_HOST || Boolean(row.hostId?.startsWith('runtime:'))
+
+  /** Fails when its server can't be found: Orca off there, or no `orca` command here. */
+  const spotOf = async (row: WorkspaceRow): Promise<Spot> => {
+    if (isLocal(row)) return { row, remote: null }
+    if (!onServer(row)) {
+      const { id, name, path, branch, hostId } = row
+      return { row, remote: { id, name, path, branch, hostId, server: null, repoId: row.projectId ?? null, repoKey: null, listedId: id } }
     }
+    const remote = await orcaCli.find(row.id.replace(/^runtime:[^|]*\|/, ''))
+    if (!remote) throw new Error(t('w.remoteUnreachable', { name: row.name }))
+    return { row, remote }
+  }
+
+  /** A workspace the `orca` command named, as a row: the listed one when Orca lists it. */
+  const cliSpot = (ws: CliWorkspace, listed: WorkspaceRow[]): Spot => {
+    const row: WorkspaceRow = (!ws.server && listed.find((r) => r.id === ws.id || r.id === ws.listedId)) || {
+      id: ws.id,
+      kind: ws.id.startsWith('folder:') ? 'folder' : 'worktree',
+      name: ws.name,
+      path: ws.path ?? '',
+      branch: ws.branch,
+      hostId: ws.server ? UNKNOWN_HOST : ws.hostId
+    }
+    return { row, remote: isLocal(row) ? null : ws }
+  }
+
+  const isOfRepo = async (spot: Spot, ref: RepoRef): Promise<boolean> => {
+    if (!spot.remote) return sameRepo(await repos.remoteOf(spot.row.path), ref)
+    const { repoId, server } = spot.remote
+    return repoId !== null && (await orcaCli.repoKeys(server)).get(repoId) === repoKeyOf(ref)
+  }
+
+  /** Opens a pointer file written on this machine, showing its workspace first. */
+  const showPointer = async (row: WorkspaceRow, focused: WorkspaceRow | null, relPath: string): Promise<OpenTabResult> => {
+    // Show the workspace that gets the tab, so the tab is not opened out of sight.
+    if (focused?.id !== row.id) await orca.host.call('workspace.open', { workspaceId: row.id }).catch(() => undefined)
     try {
       // Orca takes a path relative to the workspace (an absolute one is refused).
       await orca.host.call('editor.open', { workspaceId: row.id, path: relPath })
     } catch (error) {
       return { opened: false, reason: t('w.tabFailed', { error: (error as Error).message }), path: relPath }
     }
-    return { opened: true, path: relPath, workspaceId: row.id, via }
+    return { opened: true, path: relPath, workspaceId: row.id }
   }
 
-  /** Writes the PR's pointer file in a local workspace and opens it in a PR Review tab. The tab's
-   *  workspace only decides where it shows: the chat and Go to Definition still use a local
-   *  checkout of the PR's repo, wherever the tab is. */
+  /** Puts the file in the workspace and opens it there, showing that workspace first. */
+  const openAt = async ({ row, remote }: Spot, file: TabFile, focused: WorkspaceRow | null): Promise<OpenTabResult> => {
+    if (!remote) return showPointer(row, focused, (await file.write(row.path)).relPath)
+    const onScreen = focused?.id === row.id
+    // Not for a paired server's: Orca opens those only from its own window (`orcaCli.open` does it).
+    if (!onScreen && !remote.server) await orca.host.call('workspace.open', { workspaceId: row.id }).catch(() => undefined)
+    const relPath = `${POINTER_DIR}/${file.drop.name}`
+    const { shown } = await orcaCli.open(remote, file.drop, !onScreen && remote.server !== null)
+    // The tab is there, behind the one on screen: Orca lets no other machine change what you see.
+    const front = shown && (await orca.host.call('editor.open', { workspaceId: row.id, path: relPath }).then(() => true, () => false))
+    return { opened: true, path: relPath, workspaceId: row.id, ...(front ? {} : { unseen: row.name }) }
+  }
+
+  /** Every workspace a tab could go to: linked to the PR, then of its repo, then the rest. */
+  const tabChoices = async (ref: RepoRef | null, listed: WorkspaceRow[], linked: CliWorkspace[]): Promise<OpenChoice[]> => {
+    const here = listed.filter((r) => !onServer(r))
+    const [remote, repoKeys, remotes] = await Promise.all([
+      orcaCli.remoteWorkspaces(),
+      here.every(isLocal) ? new Map<string, string>() : orcaCli.repoKeys(null),
+      Promise.all(here.map((r) => (isLocal(r) ? repos.remoteOf(r.path) : null)))
+    ])
+    const key = ref ? repoKeyOf(ref) : null
+    const isLinked = (id: string, server: string | null) =>
+      linked.some((l) => (l.server?.id ?? null) === server && (l.id === id || (server === null && l.listedId === id)))
+    const match = (id: string, server: string | null, ofRepo: boolean): OpenChoice['match'] => (isLinked(id, server) ? 'linked' : ofRepo ? 'repo' : null)
+    const all: OpenChoice[] = [
+      ...here.map((r, i): OpenChoice => {
+        const ofRepo = isLocal(r) ? sameRepo(remotes[i], ref) : key !== null && repoKeys.get(r.projectId ?? '') === key
+        return { workspaceId: r.id, name: r.name, branch: normalizeBranch(r.branch), host: isLocal(r) ? null : 'SSH', match: match(r.id, null, ofRepo) }
+      }),
+      ...remote.map((w): OpenChoice => ({
+        workspaceId: w.id,
+        server: w.server?.id,
+        name: w.name,
+        branch: normalizeBranch(w.branch),
+        host: w.server?.name ?? null,
+        match: match(w.id, w.server?.id ?? null, key !== null && w.repoKey === key)
+      }))
+    ]
+    const rank = (c: OpenChoice) => (c.match === 'linked' ? 0 : c.match === 'repo' ? 1 : 2)
+    return all.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_CHOICES)
+  }
+
+  /** Opens a tab in the first place that works (see `tabOrder`), else answers what to choose from.
+   *  The workspace only decides where the tab shows: the chat and Go to Definition still use a
+   *  local checkout of the PR's repo, wherever the tab is. */
+  const openTab = async (file: TabFile, { ref, url, prefer, target }: TabRequest): Promise<OpenTabResult> => {
+    const listed = await repos.listWorkspaces()
+    const focused = await repos.focused(listed).catch(() => null)
+    if (target) {
+      const row = target.server ? null : listed.find((r) => r.id === target.workspaceId)
+      const remote = target.server ? await orcaCli.find(target.workspaceId, target.server) : null
+      if (!row && !remote) return { opened: false, reason: t('w.workspaceGone') }
+      return openAt(row ? await spotOf(row) : cliSpot(remote!, listed), file, focused)
+    }
+
+    let failure: string | null = null
+    const attempt = async (find: () => Promise<Spot | null>): Promise<OpenTabResult | null> => {
+      try {
+        const spot = await find()
+        if (!spot || tried.has(spot.row.id)) return null
+        tried.add(spot.row.id)
+        const out = await openAt(spot, file, focused)
+        if (out.opened) return out
+        failure ??= out.reason
+      } catch (error) {
+        failure ??= (error as Error).message
+      }
+      return null
+    }
+    const tried = new Set<string>()
+    // An unlisted workspace passes for local when its folder exists here, but a paired server can
+    // have the same path (`/home/me/project` on two Linux machines): ask the servers first.
+    const focusedSpot = async (row: WorkspaceRow): Promise<Spot> => {
+      const remote = isLocal(row) && !listed.some((r) => r.id === row.id) ? await orcaCli.find(row.id) : null
+      return remote ? { row, remote } : spotOf(row)
+    }
+    let linked: CliWorkspace[] = []
+    const find: Record<TabPlace, () => Promise<Spot | null>> = {
+      focused: async () => (focused ? focusedSpot(focused) : null),
+      linked: async () => {
+        linked = url ? await orcaCli.linkedTo(url) : []
+        const found = soleLinked(linked)
+        const ws = found && (await orcaCli.show(found.id, found.server))
+        return ws ? cliSpot(ws, listed) : null
+      },
+      repo: async () => {
+        if (!ref) return null
+        const local = listed.filter(isLocal)
+        const remotes = await Promise.all(local.map((r) => repos.remoteOf(r.path)))
+        const at = remotes.findIndex((r) => sameRepo(r, ref))
+        return at >= 0 ? { row: local[at], remote: null } : null
+      }
+    }
+    const focusedIsOfRepo = prefer === 'repo' && ref !== null && focused !== null && (await focusedSpot(focused).then((s) => isOfRepo(s, ref)).catch(() => false))
+    for (const place of tabOrder(prefer, focusedIsOfRepo)) {
+      const out = await attempt(find[place])
+      if (out) return out
+    }
+    const choices = await tabChoices(ref, listed, linked)
+    if (choices.length === 0) return { opened: false, noWorkspace: true, reason: failure ?? t('w.noLocalWorkspace') }
+    return { opened: false, reason: failure ?? t('w.whereToOpen'), choices }
+  }
+
+  /** Opens a PR in a PR Review tab. */
   const openPrTab = async (
     ref: RepoRef,
     number: number,
-    extra: { title?: string; url?: string; prefer: 'repo' | 'focused' }
+    extra: { title?: string; url?: string; prefer: 'repo' | 'focused'; target?: OpenTarget }
   ): Promise<OpenTabResult> => {
-    const { pick, focused } = await pickTarget(ref, extra.prefer)
-    if (!pick) return { opened: false, noWorkspace: true, reason: t('w.noLocalWorkspace') }
-    const gitBin = await git().catch(() => null)
-    const pointer = await writePointer({
-      run: deps.run,
-      git: gitBin,
-      workspacePath: pick.row.path,
-      ref,
-      number,
-      title: extra.title?.slice(0, 300),
-      url: extra.url && /^https:\/\//.test(extra.url) ? extra.url : undefined
-    })
-    return showPointer(pick.row, focused, pointer.relPath, pick.reason)
+    const url = extra.url && /^https:\/\//.test(extra.url) ? extra.url : undefined
+    const path = (await isGitLab(ref.host)) ? '-/merge_requests' : 'pull'
+    return openTab(
+      {
+        write: async (workspacePath) =>
+          writePointer({ run: deps.run, git: await git().catch(() => null), workspacePath, ref, number, title: extra.title?.slice(0, 300), url }),
+        drop: pointerDrop(ref, number)
+      },
+      { ref, url: `https://${ref.host}/${ref.owner}/${ref.repo}/${path}/${number}`, prefer: extra.prefer, target: extra.target }
+    )
   }
 
   const storedBatch = async (id: string): Promise<StoredBatch | null> => {
@@ -737,25 +876,22 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
 
   /** Writes a group's pointer file and opens the Batch Hub in a tab. */
-  const openBatchTab = async (found: PrRefMatch[], prefer: 'repo' | 'focused', title?: string): Promise<OpenManyResult> => {
+  const openBatchTab = async (found: PrRefMatch[], prefer: 'repo' | 'focused', title?: string, target?: OpenTarget): Promise<OpenManyResult> => {
     const prs = cleanBatchPrs(found.map((f) => batchPrOf(f.ref, f.number)))
     const id = batchIdFor(prs)
-    const { pick, focused } = await pickTarget(found[0]?.ref ?? null, prefer)
-    if (!pick) return { opened: false, kind: 'hub', count: prs.length, noWorkspace: true, reason: t('w.noLocalWorkspace') }
     // A new paste of the same links starts from what was pasted, keeping a title given in the hub.
     const before = await storedBatch(id)
     await saveBatch(id, prs, title ?? before?.title ?? null).catch(() => undefined)
-    const pointer = await writeBatchPointer({
-      run: deps.run,
-      git: await git().catch(() => null),
-      workspacePath: pick.row.path,
-      id,
-      prs,
-      ...(title ? { title } : {})
-    })
-    const out = await showPointer(pick.row, focused, pointer.relPath, pick.reason)
-    if (!out.opened) return { opened: false, kind: 'hub', count: prs.length, reason: out.reason, ...(out.path ? { path: out.path } : {}) }
-    return { opened: true, kind: 'hub', count: prs.length, path: out.path, workspaceId: out.workspaceId }
+    const out = await openTab(
+      {
+        write: async (workspacePath) =>
+          writeBatchPointer({ run: deps.run, git: await git().catch(() => null), workspacePath, id, prs, ...(title ? { title } : {}) }),
+        drop: batchDrop(id, prs)
+      },
+      { ref: found[0]?.ref ?? null, prefer, target }
+    )
+    const { opened, ...rest } = out
+    return { ...rest, opened, kind: 'hub', count: prs.length, ...('choices' in out && out.choices ? { rest: found.map(wireRef) } : {}) }
   }
 
   /** The local workspaces a tab's pointer file can be in: `workspaceId` alone when given (it
@@ -785,33 +921,46 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   /** Several PRs: one opens directly; more open a Batch Hub or a tab each (`multiPrBehavior`, or
    *  `mode` when the hub's "Open all tabs" asks), at most `MAX_BATCH_TABS` tabs. */
-  const openMany = async (found: PrRefMatch[], options: { mode?: 'auto' | 'hub' | 'tabs'; title?: string } = {}): Promise<OpenManyResult> => {
+  const openMany = async (
+    found: PrRefMatch[],
+    options: { mode?: 'auto' | 'hub' | 'tabs'; title?: string; target?: OpenTarget } = {}
+  ): Promise<OpenManyResult> => {
     if (found.length === 0) return { opened: false, kind: 'pr', count: 0, reason: t('w.clipboardNoPr') }
+    const { target } = options
     const prefer = await linkPrefer()
     for (const f of found) void repos.remember(repoSlug(f.ref)).catch(() => undefined)
     if (found.length === 1) {
-      const out = await openPrTab(found[0].ref, found[0].number, { prefer })
-      if (out.opened) return { opened: true, kind: 'pr', count: 1, path: out.path, workspaceId: out.workspaceId }
-      return { opened: false, kind: 'pr', count: 1, reason: out.reason, ...(out.noWorkspace ? { noWorkspace: true } : {}) }
+      const out = await openPrTab(found[0].ref, found[0].number, { prefer, target })
+      return { ...out, kind: 'pr', count: 1, ...(!out.opened && out.choices ? { rest: found.map(wireRef) } : {}) }
     }
     const mode = !options.mode || options.mode === 'auto' ? await multiPrBehavior() : options.mode
-    if (mode === 'hub') return openBatchTab(found, prefer, options.title)
+    if (mode === 'hub') return openBatchTab(found, prefer, options.title, target)
     const list = found.slice(0, MAX_BATCH_TABS)
     let opened = 0
+    let unseen: string | undefined
     let last: OpenTabResult | null = null
+    let asked: { choices: OpenChoice[]; rest: PrRefWire[] } | null = null
     // One at a time: each tab may switch workspaces, and Orca opens them in this order.
-    for (const f of list) {
-      last = await openPrTab(f.ref, f.number, { prefer }).catch((error): OpenTabResult => ({ opened: false, reason: (error as Error).message }))
-      if (last.opened) opened++
-      else if (last.noWorkspace) break
+    for (const [i, f] of list.entries()) {
+      last = await openPrTab(f.ref, f.number, { prefer, target }).catch((error): OpenTabResult => ({ opened: false, reason: (error as Error).message }))
+      if (last.opened) {
+        opened++
+        unseen = last.unseen ?? unseen
+      } else if (last.choices) {
+        // One answer places this one and those after it.
+        asked = { choices: last.choices, rest: list.slice(i).map(wireRef) }
+        break
+      } else if (last.noWorkspace) break
     }
     const skipped = found.length - list.length
     return {
-      opened: opened > 0,
+      opened: opened > 0 && !asked,
       kind: 'tabs',
       count: opened,
       ...(skipped > 0 ? { skipped } : {}),
-      ...(opened === 0 && last && !last.opened ? { reason: last.reason, ...(last.noWorkspace ? { noWorkspace: true } : {}) } : {})
+      ...(unseen ? { unseen } : {}),
+      ...(asked ?? {}),
+      ...((opened === 0 || asked) && last && !last.opened ? { reason: last.reason, ...(last.noWorkspace ? { noWorkspace: true } : {}) } : {})
     }
   }
 
@@ -860,9 +1009,17 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   /** With no local workspace there is no tab to open: hand the PR to the panel, now if it is
    *  open and the next time it opens otherwise. */
-  const handToPanel = async (slug: string, number: number) => {
-    orca.panels.post('pr.open', { repo: slug, number })
-    await orca.storage.set(PENDING_OPEN_KEY, { repo: slug, number, at: Date.now() }).catch(() => undefined)
+  const handToPanel = async (slug: string, number: number, ask?: PrRefWire[]) => {
+    const pr = { repo: slug, number, ...(ask ? { ask: true, prs: ask } : {}) }
+    orca.panels.post('pr.open', pr)
+    await orca.storage.set(PENDING_OPEN_KEY, { ...pr, at: Date.now() } as unknown as never).catch(() => undefined)
+  }
+
+  /** A command has no window to ask in: the panel asks where the PRs go, and this says so. */
+  const askInPanel = async (prs: PrRefWire[], label: string): Promise<string> => {
+    await handToPanel(prs[0].repo, prs[0].number, prs)
+    notify(t('w.whereToOpen'), t('w.whereToOpenBody', { pr: label }))
+    return t('w.whereToOpenBody', { pr: label })
   }
 
   // ---------------------------------------------------------------- status bar: the branch's PR
@@ -960,6 +1117,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
     )
     if (out.opened) return t('w.opened', { pr: label })
+    if (out.choices) return askInPanel([wireRef(found)], label)
     if (out.noWorkspace) {
       await handToPanel(slug, found.number)
       notify(t('w.noWorkspaceTitle'), t('w.noWorkspaceBody', { pr: label }))
@@ -973,6 +1131,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   const reportMany = async (out: OpenManyResult, all: PrRefMatch[]): Promise<string> => {
     if (out.skipped) notify(t('w.tabsCappedTitle', { max: MAX_BATCH_TABS }), t('w.tabsCappedBody', { count: out.skipped }))
     if (out.opened) return out.kind === 'hub' ? t('w.openedBatch', { count: out.count }) : t('w.openedTabs', { count: out.count })
+    if (out.choices && out.rest?.length) return askInPanel(out.rest, out.rest.map((p) => `${p.repo}#${p.number}`).join(', ').slice(0, 200))
     if (out.noWorkspace) {
       await handToPanel(repoSlug(all[0].ref), all[0].number)
       notify(t('w.noWorkspaceTitle'), t('w.noWorkspaceBatchBody', { count: all.length }))
@@ -1009,6 +1168,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       (error): OpenTabResult => ({ opened: false, reason: (error as Error).message })
     )
     if (out.opened) return t('w.opened', { pr: `${slug}#${pr.number}` })
+    if (out.choices) return askInPanel([{ repo: slug, number: pr.number }], `${slug}#${pr.number}`)
     return fail(t('w.openFailedTitle', { pr: `${slug}#${pr.number}` }), out.reason)
   }
 
@@ -1391,7 +1551,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         const stored = await storedBatch(match.id)
         if (stored) await saveBatch(match.id, stored.prs, out.title).catch(() => undefined)
       }
-      const shown = await showPointer(row, found.focused, out.relPath, 'focused')
+      const shown = await showPointer(row, found.focused, out.relPath)
       return {
         renamed: true as const,
         path: out.relPath,
@@ -1409,12 +1569,12 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const out = await openPrTab(ref, number, {
         title: typeof input.title === 'string' ? input.title : undefined,
         url: typeof input.url === 'string' ? input.url : undefined,
-        // `repo` marks a PR picked in a frame (a pasted link, a list click): it opens where the
-        // `openLocation` setting says; without it, in the focused workspace.
-        prefer: input.prefer === 'repo' ? await linkPrefer() : 'focused'
+        // `repo` marks a pasted link or a PR picked in a list: it opens where the `openLocation`
+        // setting says.
+        prefer: input.prefer === 'repo' ? await linkPrefer() : 'focused',
+        target: targetOf(input.target)
       })
-      if (!out.opened) return { opened: false, reason: out.reason, ...(out.path ? { path: out.path } : {}), ...(out.noWorkspace ? { noWorkspace: true } : {}) }
-      return { opened: true, path: out.path, workspaceId: out.workspaceId }
+      return out
     }),
 
     orca.panels.handle('pr.agentWorkspaces', async (input) => {
@@ -1567,7 +1727,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const found = wirePrs(input?.prs)
       if (found.length === 0) fail('invalid_params', t('w.batchEmpty'))
       const mode = input.mode === 'hub' || input.mode === 'tabs' ? input.mode : 'auto'
-      const out = await openMany(found, { mode, title: oneLine(input.title, 200) })
+      const out = await openMany(found, { mode, title: oneLine(input.title, 200), target: targetOf(input.target) })
       if (out.skipped) notify(t('w.tabsCappedTitle', { max: MAX_BATCH_TABS }), t('w.tabsCappedBody', { count: out.skipped }))
       return out
     }),

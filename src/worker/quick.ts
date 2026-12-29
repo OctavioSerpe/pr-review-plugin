@@ -7,7 +7,7 @@ import { repoSlug, type RepoRef } from '../shared/keys.ts'
 import type { GhAccounts } from './accounts.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type Runner } from './exec.ts'
-import { isLocal, normalizeBranch, type WorkspaceRow } from './repos.ts'
+import { normalizeBranch } from './repos.ts'
 
 /** How long a branch's PR lookup is reused before `gh` is asked again. */
 export const BRANCH_PR_TTL_MS = 30_000
@@ -53,32 +53,25 @@ export async function readClipboard(
 
 // ------------------------------------------------------------------ which workspace gets the tab
 
-export type PickReason = 'repo' | 'focused' | 'first'
+/** Where a tab may go without asking: the workspace on screen, one the PR is linked to in Orca, or
+ *  a local one of the PR's repo. */
+export type TabPlace = 'focused' | 'linked' | 'repo'
 
 /**
- * The local workspace whose folder holds the PR's pointer file (and so the tab):
- * - `repo` first: a workspace of the PR's repo (the focused one if it is), then the focused
- *   workspace, then the first local one. Used when a PR comes from outside, such as a link.
- * - `focused` first: the focused workspace, then one of the repo, then the first local one.
- * Only local workspaces count, since the worker writes the file on this machine.
+ * The places to try, best first; when none works the person is asked.
+ * - `focused` first: the workspace on screen, wherever it is, then the one the PR is linked to.
+ * - `repo` first: the one on screen if it is of the PR's repo, then the linked one, then another
+ *   of the repo, then the one on screen. Used when a PR comes from outside and the `openLocation`
+ *   setting says so.
  */
-export function pickWorkspace(options: {
-  rows: WorkspaceRow[]
-  /** Ids of the rows whose Git remote is the PR's repo. */
-  repoIds: ReadonlySet<string>
-  focusedId: string | null
-  prefer: 'repo' | 'focused'
-}): { row: WorkspaceRow; reason: PickReason } | null {
-  const local = options.rows.filter(isLocal)
-  const focused = local.find((r) => r.id === options.focusedId) ?? null
-  const ofRepo = local.filter((r) => options.repoIds.has(r.id))
-  const repoPick = (focused && options.repoIds.has(focused.id) ? focused : ofRepo[0]) ?? null
-  const order: [WorkspaceRow | null, PickReason][] =
-    options.prefer === 'repo'
-      ? [[repoPick, 'repo'], [focused, 'focused'], [local[0] ?? null, 'first']]
-      : [[focused, focused && options.repoIds.has(focused.id) ? 'repo' : 'focused'], [repoPick, 'repo'], [local[0] ?? null, 'first']]
-  for (const [row, reason] of order) if (row) return { row, reason }
-  return null
+export function tabOrder(prefer: 'repo' | 'focused', focusedIsOfRepo: boolean): TabPlace[] {
+  if (prefer === 'focused') return ['focused', 'linked']
+  return focusedIsOfRepo ? ['focused', 'linked', 'repo'] : ['linked', 'repo', 'focused']
+}
+
+/** The one workspace a PR is linked to; null when there is none, or several to choose from. */
+export function soleLinked<T>(linked: readonly T[]): T | null {
+  return linked.length === 1 ? linked[0] : null
 }
 
 // ------------------------------------------------------------------ the current branch's PR
