@@ -28,6 +28,7 @@ import {
 } from './shared/keys.ts'
 import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
+import { ClaudeAccounts } from './worker/claudeAccount.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
 import { AgentMessenger, ChatManager, handoffPrompt, orcaCommand } from './worker/chat.ts'
 import { CACHE_TTL_MS, cacheRepo, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'
@@ -78,6 +79,8 @@ export interface WorkerDeps {
   uploadsRoot?: string
   /** Claude Code's config folder, read for its model cache (tests use their own folder). */
   claudeConfigDir?: string
+  /** The worker's environment, for an explicit CLAUDE_CONFIG_DIR (tests). */
+  env?: Record<string, string | undefined>
   /** The read cache's clock (tests move it to expire entries). */
   now?: () => number
 }
@@ -364,7 +367,14 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     isGitLab
   })
   const repos = new Repos({ orca, run: deps.run, git })
-  const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent, claudeFiles: () => readClaudeFiles(deps.claudeConfigDir ?? claudeConfigDir()) })
+  const orcaCli = () => resolve(orcaCommand(deps.platform ?? process.platform))
+  const claudeAccounts = new ClaudeAccounts({ run: deps.run, orca: orcaCli, log: (message) => orca.log(message), env: deps.env })
+  const catalogs = new Catalogs({
+    run: deps.run,
+    resolve: resolveAgent,
+    claudeHome: async () => (await claudeAccounts.current()).home,
+    claudeFiles: (home) => readClaudeFiles(deps.claudeConfigDir ?? home ?? claudeConfigDir())
+  })
   // Pasted, dropped or picked files, sent in chunks before the message that names them.
   const uploads = new UploadStore({ root: deps.uploadsRoot })
   const chat = new ChatManager({
@@ -373,7 +383,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     resolve: resolveAgent,
     model: () => setting('chatModel'),
     instructions: () => setting('reviewInstructions'),
-    catalog: async (agent) => catalogs.cached(agent) ?? (await catalogs.list(agent)).models,
+    claudeAccount: () => claudeAccounts.current(),
+    catalog: async (agent, home) => catalogs.cached(agent, home) ?? (await catalogs.list(agent)).models,
     flushMs: deps.flushMs,
     uploadsRoot: deps.uploadsRoot,
     onEditTurnEnd: (key) => afterEditTurn(key)
@@ -404,7 +415,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     return { ...ws, changes: dir ? await repos.changesIn(dir) : null }
   }
 
-  const messenger = new AgentMessenger({ run: deps.run, orca: () => resolve(orcaCommand(deps.platform ?? process.platform)) })
+  const messenger = new AgentMessenger({ run: deps.run, orca: orcaCli })
 
   /** The agents open in these workspaces. Terminals come from Orca's plugin API; chats from the
    *  `orca` command when it works, since the API does not say how to address them. */

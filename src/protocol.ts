@@ -329,6 +329,8 @@ export interface ChatHistory {
   agent?: AgentId | null
   /** The mode `sessionId` was started in (older chats: read-only). */
   mode?: ChatMode | null
+  /** The Claude config folder `sessionId` lives in (null, and older chats: Claude's default). */
+  claudeHome?: string | null
   messages: ChatMessage[]
 }
 

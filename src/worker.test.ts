@@ -41,6 +41,7 @@ interface FakeChild extends StreamingChild {
   file: string
   args: string[]
   cwd?: string
+  env?: Record<string, string>
   killedWith: string | null
 }
 
@@ -61,6 +62,7 @@ function fakeSpawner(script: (child: FakeChild, emit: (line: string) => void, cl
       file,
       args: [...args],
       cwd: options.cwd,
+      env: options.env,
       killedWith: null,
       stdout: stdout as unknown as FakeChild['stdout'],
       stderr: stderr as unknown as FakeChild['stderr'],
@@ -119,6 +121,8 @@ function worker(
     uploadsRoot?: string
     /** The read cache's clock. */
     now?: () => number
+    /** The worker's own environment (empty: whatever runs the tests must not leak in). */
+    env?: Record<string, string>
   } = {}
 ) {
   const runner = fakeRunner(routes)
@@ -135,6 +139,7 @@ function worker(
         flushMs: 5,
         uploadsRoot: options.uploadsRoot ?? TEST_UPLOADS,
         claudeConfigDir: path.join(TEST_UPLOADS, 'no-claude-config'),
+        env: options.env ?? {},
         platform: options.platform ?? 'darwin',
         statusBar: options.statusBar ?? false,
         statusDelayMs: 5,
@@ -1199,7 +1204,7 @@ test('chat errors reach the frame with claude stderr', async () => {
   const w = worker([...PR_ROUTES, ...gitRoutes()], {
     host: workspaceHost(),
     script: (child, _emit, close) => {
-      ;(child.stderr as unknown as EventEmitter).emit('data', 'Error: not logged in\n')
+      ;(child.stderr as unknown as EventEmitter).emit('data', 'Error: disk is full\n')
       close(1)
     }
   })
@@ -1207,8 +1212,114 @@ test('chat errors reach the frame with claude stderr', async () => {
   await mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola' })
   await until(() => mounted.posts.some((p) => p.event === 'chat.error'))
   const error = mounted.posts.find((p) => p.event === 'chat.error')?.payload as { error: string; message: unknown }
-  assert.ok(error.error.includes('not logged in'))
+  assert.ok(error.error.includes('disk is full'))
   assert.equal(error.message, null)
+  await mounted.deactivate()
+})
+
+/** `orca account list --agent claude --json`, with made-up accounts. */
+const ORCA_ACCOUNTS = (active: string | null) =>
+  JSON.stringify({
+    ok: true,
+    result: {
+      accounts: ['work', 'home'].map((id) => ({ id, email: `${id}@example.com`, managedAuthRuntime: 'host', home: `/orca/claude-profiles/${id}/home` })),
+      activeAccountId: active,
+      activeAccountIdsByRuntime: { host: active, wsl: {} }
+    }
+  })
+
+test('the chat and the model list run Claude as the account selected in Orca, and follow a switch', async () => {
+  let active: string | null = 'work'
+  let turn = 0
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^orca account list --agent claude --json$/, () => ORCA_ACCOUNTS(active)], [/^claude -p /, new Error('no list')]], {
+    host: workspaceHost(),
+    script: (_child, emit, close) => {
+      turn++
+      for (const line of STREAM) emit(line.replace(/sess-1/g, `sess-${turn}`))
+      close(0)
+    }
+  })
+  const mounted = await w.mount()
+  const ask = async (text: string) => {
+    await mounted.request('chat.send', { repo: REPO, number: 7, text })
+    const n = w.spawner.children.length
+    await until(() => mounted.posts.filter((p) => p.event === 'chat.done').length === n)
+    const child = w.spawner.children[n - 1]
+    const at = child.args.indexOf('--resume')
+    return { home: child.env?.CLAUDE_CONFIG_DIR, resume: at < 0 ? null : child.args[at + 1], input: child.input }
+  }
+  const probeHomes = () => w.runner.calls.filter((c) => c.file.endsWith('/claude')).map((c) => c.env?.CLAUDE_CONFIG_DIR)
+
+  assert.deepEqual(await ask('uno').then(({ home, resume }) => [home, resume]), ['/orca/claude-profiles/work/home', null])
+  const same = await ask('dos')
+  assert.deepEqual([same.home, same.resume], ['/orca/claude-profiles/work/home', 'sess-1'], 'same account: resumes')
+  await mounted.request('chat.models', { agent: 'claude' })
+  await mounted.request('chat.models', { agent: 'claude' })
+  assert.deepEqual(probeHomes(), ['/orca/claude-profiles/work/home'], 'one list per account')
+
+  // Its sessions live in the other account's folder: a new one, with the chat so far and the PR.
+  active = 'home'
+  const switched = await ask('tres')
+  assert.deepEqual([switched.home, switched.resume], ['/orca/claude-profiles/home/home', null])
+  assert.ok(switched.input.includes('dos') && switched.input.includes('# Pull request context'))
+  await mounted.request('chat.models', { agent: 'claude' })
+  assert.deepEqual(probeHomes(), ['/orca/claude-profiles/work/home', '/orca/claude-profiles/home/home'])
+  assert.equal((await ask('cuatro')).resume, 'sess-3')
+
+  // System default: the variable is left alone, as before.
+  active = null
+  const system = await ask('cinco')
+  assert.deepEqual([system.home, system.resume], [undefined, null])
+  assert.equal((await ask('seis')).resume, 'sess-5')
+  await mounted.deactivate()
+})
+
+test('without an answer from Orca, Claude runs on its own default and still resumes', async () => {
+  const host = workspaceHost()
+  const script: Parameters<typeof fakeSpawner>[0] = (_child, emit, close) => {
+    for (const line of STREAM) emit(line)
+    close(0)
+  }
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^orca account list /, new Error('orca: command failed')]], { host, script })
+  const mounted = await w.mount()
+  for (const n of [1, 2]) {
+    await mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola' })
+    await until(() => mounted.posts.filter((p) => p.event === 'chat.done').length === n)
+  }
+  assert.deepEqual(w.spawner.children.map((c) => c.env), [undefined, undefined])
+  assert.ok(w.spawner.children[1].args.includes('--resume'))
+  await mounted.deactivate()
+})
+
+test('an ended Claude login says which account and how to sign in, and is not saved as an answer', async () => {
+  const LOGIN = 'Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'
+  let before: string[] = []
+  const w = worker([...PR_ROUTES, ...gitRoutes(), [/^orca account list /, () => ORCA_ACCOUNTS('work')]], {
+    host: workspaceHost(),
+    // What Claude Code 2.1.358 prints: the error as an answer, then as the result.
+    script: (_child, emit, close) => {
+      emit('{"type":"system","subtype":"init","session_id":"sess-1"}')
+      for (const line of before) emit(line)
+      emit(JSON.stringify({ type: 'assistant', is_api_error_message: true, message: { id: 'e', model: '<synthetic>', content: [{ type: 'text', text: LOGIN }] } }))
+      emit(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: LOGIN, session_id: 'sess-1' }))
+      close(1)
+    }
+  })
+  const mounted = await w.mount()
+  const errors = () => mounted.posts.filter((p) => p.event === 'chat.error').map((p) => p.payload as { error: string; message: { text: string } | null })
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'hola' })
+  await until(() => errors().length === 1)
+  assert.ok(errors()[0].error.includes('work@example.com') && errors()[0].error.includes('Iniciar sesión de nuevo'))
+  assert.equal(errors()[0].message, null)
+  assert.deepEqual((await mounted.request('chat.history', { repo: REPO, number: 7 })).messages.map((m) => m.role), ['user'])
+
+  // It ended halfway: what Claude had answered stays.
+  before = ['{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Primera parte."}]}}']
+  await mounted.request('chat.send', { repo: REPO, number: 7, text: 'otra' })
+  await until(() => errors().length === 2)
+  assert.equal(errors()[1].message?.text, 'Primera parte.')
+  assert.ok(errors()[1].error.includes('work@example.com'))
+  assert.equal(w.spawner.children.length, 2, 'not retried')
   await mounted.deactivate()
 })
 

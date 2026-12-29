@@ -36,7 +36,7 @@ export interface StreamingChild {
 export type Spawner = (
   file: string,
   args: readonly string[],
-  options: { cwd?: string }
+  options: { cwd?: string; /** Added to the child's environment. */ env?: Record<string, string> }
 ) => StreamingChild
 
 /** A failed command, carrying a host error code so frames get a useful `code`. */
@@ -149,7 +149,7 @@ export const runFile: Runner = (file, args, options = {}) =>
 export const spawnFile: Spawner = (file, args, options) =>
   spawn(file, args, {
     cwd: options.cwd,
-    env: childEnv(),
+    env: { ...childEnv(), ...options.env },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     shell: false

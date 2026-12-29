@@ -223,6 +223,10 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 
 Sign in to each account once with `gh auth login`. For each repository, the plugin tries the active account first and then the others, and uses the first that can see it. The panel shows which one next to the repository, and each PR shows it next to the review and merge buttons. Hover the name to pick another one for that repository; the plugin remembers it. Your active `gh` account never changes. This needs a `gh` whose `gh auth status` supports `--json`; an older one keeps using the active account. The agent chat's own `gh` commands also use the active account. A hand-off tells the agent which account to use when there are several.
 
+### Claude accounts in Orca
+
+The chat and its model list run Claude Code as the account selected in Orca (**Settings → AI Provider Accounts**, or the account menu in the status bar), and follow a switch from the next message on. A conversation started on another account continues in a new Claude session that gets the chat so far. With **System default**, or no accounts in Orca, Claude Code uses its own login. To know the account, the plugin runs `orca account list --agent claude --json`.
+
 ### GitLab
 
 Install and authenticate `glab` before opening a GitLab merge request:

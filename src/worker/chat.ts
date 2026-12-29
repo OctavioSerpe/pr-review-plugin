@@ -20,6 +20,7 @@ import type {
   PrDetail
 } from '../protocol.ts'
 import { AGENTS, agentStampLabel, isAgentId, isChatMode, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
+import { claudeEnv, claudeLoginMessage, isClaudeLoginError, type ClaudeAccount } from './claudeAccount.ts'
 import { modeRules, READ_ONLY_RULES, type Checkout } from './modes.ts'
 import type { CommandError, Runner, Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
@@ -372,7 +373,9 @@ export interface ChatDeps {
   /** The `reviewInstructions` setting (null: none). */
   instructions?: () => Promise<string | null>
   /** An agent's model list, for labels and effort variants (null: unknown). */
-  catalog?: (agent: AgentId) => Promise<CatalogModel[] | null>
+  catalog?: (agent: AgentId, claudeHome: string | null) => Promise<CatalogModel[] | null>
+  /** The Claude account to run as (absent: Claude's default). */
+  claudeAccount?: () => Promise<ClaudeAccount>
   flushMs?: number
   /** Where attached images are saved (tests use their own folder). */
   uploadsRoot?: string
@@ -421,6 +424,7 @@ function sanitizeHistory(value: unknown): ChatHistory {
     contextHeadOid: typeof v.contextHeadOid === 'string' ? v.contextHeadOid : null,
     agent: isAgentId(v.agent) ? v.agent : null,
     mode: isChatMode(v.mode) ? v.mode : null,
+    claudeHome: typeof v.claudeHome === 'string' ? v.claudeHome : null,
     messages: Array.isArray(v.messages) ? v.messages.filter((m) => m && typeof m.text === 'string') : []
   }
 }
@@ -557,8 +561,9 @@ export class ChatManager {
     const mode: ChatMode = context.mode === 'edit' ? 'edit' : 'read-only'
     const spec = AGENTS[agent]
     const bin = await this.deps.resolve(agent)
+    const account = (agent === 'claude' && (await this.deps.claudeAccount?.())) || { home: null, name: null }
     const picked = choice?.model ?? (agent === 'claude' ? await this.deps.model().catch(() => null) : null)
-    const catalog = picked && this.deps.catalog ? await this.deps.catalog(agent).catch(() => null) : null
+    const catalog = picked && this.deps.catalog ? await this.deps.catalog(agent, account.home).catch(() => null) : null
     const chosen = modelArgs(agent, picked, choice?.effort ?? null, catalog)
     const entry = picked ? catalog?.find((m) => m.id === picked) : undefined
     const by: AgentStamp = {
@@ -591,13 +596,15 @@ export class ChatManager {
     const history = await this.history(key)
     const earlier = history.messages.slice()
     // Another agent's session means nothing to this one, and a session keeps the rules (and
-    // sandbox) it started with: on either change start fresh and hand it the chat so far.
-    if ((history.agent ?? 'claude') !== agent || (history.mode ?? 'read-only') !== mode) {
+    // sandbox) it started with. Claude also keeps sessions in the account's folder, where another
+    // account can't resume them. On any of these changes start fresh and hand it the chat so far.
+    if ((history.agent ?? 'claude') !== agent || (history.mode ?? 'read-only') !== mode || (history.claudeHome ?? null) !== account.home) {
       history.sessionId = null
       history.contextHeadOid = null
     }
     history.agent = agent
     history.mode = mode
+    history.claudeHome = account.home
     if (!spec.resumable) history.sessionId = null
     const message: ChatMessage = {
       id: randomUUID(),
@@ -684,7 +691,7 @@ export class ChatManager {
       const parser = plan.parser()
       let child: StreamingChild
       try {
-        child = this.deps.spawn(bin, plan.args, { cwd: context.cwd ?? context.fallbackCwd })
+        child = this.deps.spawn(bin, plan.args, { cwd: context.cwd ?? context.fallbackCwd, env: claudeEnv(account.home) })
       } catch (error) {
         void this.finish(run, history, 'error', t('w.chatStartFailed', { agent: spec.label, error: (error as Error).message }), null)
         return
@@ -729,6 +736,16 @@ export class ChatManager {
           return
         }
         const failed = code !== 0 || run.resultError !== null
+        const reason = run.resultError ?? lastLines(run.stderr)
+        if (failed && agent === 'claude' && isClaudeLoginError(reason)) {
+          // Claude also writes the error as if it were its answer: keep only what came before it.
+          if (run.text.endsWith(reason)) {
+            run.text = run.text.slice(0, -reason.length).trimEnd()
+            run.pending = ''
+          }
+          void this.finish(run, history, 'error', claudeLoginMessage(account), null)
+          return
+        }
         if (failed && !run.text && opts.retries > 0) {
           const err = run.stderr
           // Older Claude Code builds lack partial messages: ask again without them.
@@ -921,7 +938,7 @@ export function handoffPrompt(handoff: Handoff): string {
 
 // ---------------------------------------------------------------- messages to running agents
 
-// The only code that runs the `orca` command, and the only way a hand-off reaches an agent that is
+// Besides claudeAccount.ts (which only reads), the only code that runs the `orca` command, and the only way a hand-off reaches an agent that is
 // already open. Orca's plugin API can't do it: `terminal.sendText` types over prompts and drafts,
 // and nothing reaches chats. To stop sending, make `chats` reject: the form then copies the message.
 //

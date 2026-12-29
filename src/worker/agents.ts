@@ -34,6 +34,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AgentId, AgentInfo, AgentModel, ChatMode } from '../protocol.ts'
+import { claudeEnv } from './claudeAccount.ts'
 import type { Runner } from './exec.ts'
 import { createAgyParser, createCodexParser, createStreamParser, createTextParser, type StreamParser } from './streams.ts'
 
@@ -444,8 +445,10 @@ export interface CatalogDeps {
   run: Runner
   /** Finds a binary (settings override for claude). */
   resolve: (agent: AgentId) => Promise<string>
-  /** Claude Code's model cache and settings on disk (absent: not read). */
-  claudeFiles?: () => Promise<ClaudeLocalFiles>
+  /** The config folder of the Claude account in use (null, or absent: Claude's default). */
+  claudeHome?: () => Promise<string | null>
+  /** Claude Code's model cache and settings in that folder (absent: not read). */
+  claudeFiles?: (home: string | null) => Promise<ClaudeLocalFiles>
 }
 
 export interface ModelList {
@@ -456,10 +459,13 @@ export interface ModelList {
   error?: string
 }
 
+const listKey = (agent: AgentId, claudeHome: string | null) => (claudeHome ? `${agent} ${claudeHome}` : agent)
+
 export class Catalogs {
   private detected: { at: number; agents: AgentInfo[] } | null = null
-  private models = new Map<AgentId, { at: number; list: ModelList }>()
-  private pending = new Map<AgentId, Promise<ModelList>>()
+  /** By agent and, for Claude, account: each account has its own models. */
+  private models = new Map<string, { at: number; list: ModelList }>()
+  private pending = new Map<string, Promise<ModelList>>()
   private readonly deps: CatalogDeps
 
   constructor(deps: CatalogDeps) {
@@ -486,39 +492,41 @@ export class Catalogs {
 
   /** The models an agent offers; the cached list when fresh, `[]` plus an error when the CLI fails. */
   async list(agent: AgentId, refresh = false): Promise<ModelList> {
+    const home = agent === 'claude' ? ((await this.deps.claudeHome?.()) ?? null) : null
+    const key = listKey(agent, home)
     // ↻ in the picker: forget the list and ask the CLI again.
-    if (refresh) this.models.delete(agent)
-    const hit = this.models.get(agent)
+    if (refresh) this.models.delete(key)
+    const hit = this.models.get(key)
     if (hit && Date.now() - hit.at < MODELS_TTL_MS) return hit.list
-    const running = this.pending.get(agent)
+    const running = this.pending.get(key)
     if (running) return running
-    const job = this.load(agent).finally(() => this.pending.delete(agent))
-    this.pending.set(agent, job)
+    const job = this.load(agent, home).finally(() => this.pending.delete(key))
+    this.pending.set(key, job)
     const list = await job
     // A failed lookup is retried on the next ask instead of being cached for minutes.
-    if (!list.error) this.models.set(agent, { at: Date.now(), list })
+    if (!list.error) this.models.set(key, { at: Date.now(), list })
     return list
   }
 
   /** The cached list only (never runs a CLI): for labels and model ids while sending. */
-  cached(agent: AgentId): CatalogModel[] | null {
-    return this.models.get(agent)?.list.models ?? null
+  cached(agent: AgentId, claudeHome: string | null = null): CatalogModel[] | null {
+    return this.models.get(listKey(agent, claudeHome))?.list.models ?? null
   }
 
   /** Claude: what the CLI lists, else its cache on disk; then the configured model and the
    *  built-in list for anything neither has, each model once, the discovered ones on top. */
-  private async loadClaude(): Promise<ModelList> {
+  private async loadClaude(home: string | null): Promise<ModelList> {
     let listed: CatalogModel[] = []
     try {
       const bin = await this.deps.resolve('claude')
-      const { stdout } = await this.deps.run(bin, CLAUDE_PROBE_ARGS, { input: CLAUDE_PROBE_INPUT, timeoutMs: 30_000 })
+      const { stdout } = await this.deps.run(bin, CLAUDE_PROBE_ARGS, { input: CLAUDE_PROBE_INPUT, timeoutMs: 30_000, env: claudeEnv(home) })
       listed = parseClaudeInitModels(stdout)
     } catch {
       listed = []
     }
     let local: ReturnType<typeof claudeLocalModels> = { cached: [], configured: null }
     try {
-      if (this.deps.claudeFiles) local = claudeLocalModels(await this.deps.claudeFiles())
+      if (this.deps.claudeFiles) local = claudeLocalModels(await this.deps.claudeFiles(home))
     } catch {
       // Unreadable config folder: the CLI's list and the built-in one still apply.
     }
@@ -529,8 +537,8 @@ export class Catalogs {
     return { agent: 'claude', models: mergeModels(discovered, configured, CLAUDE_MODELS), source }
   }
 
-  private async load(agent: AgentId): Promise<ModelList> {
-    if (agent === 'claude') return this.loadClaude()
+  private async load(agent: AgentId, claudeHome: string | null): Promise<ModelList> {
+    if (agent === 'claude') return this.loadClaude(claudeHome)
     try {
       const bin = await this.deps.resolve(agent)
       if (agent === 'codex') {
