@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
 import { setLang } from '../shared/i18n.ts'
-import { ClaudeAccounts, claudeEnv, claudeLoginMessage, isClaudeLoginError, parseClaudeAccount } from './claudeAccount.ts'
+import { ClaudeAccounts, claudeEnv, claudeLoginMessage, isClaudeLoginError, parseClaudeAccount } from './agents.ts'
 import { runFile, spawnFile } from './exec.ts'
 
 const list = (result: object) => JSON.stringify({ ok: true, result })

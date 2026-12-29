@@ -27,8 +27,7 @@ import {
   type RepoRef
 } from './shared/keys.ts'
 import { isLookupSymbol } from './shared/symbols.ts'
-import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
-import { ClaudeAccounts } from './worker/claudeAccount.ts'
+import { AGENTS, Catalogs, ClaudeAccounts, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
 import { AgentMessenger, ChatManager, handoffPrompt, orcaCommand } from './worker/chat.ts'
 import { CACHE_TTL_MS, cacheRepo, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'

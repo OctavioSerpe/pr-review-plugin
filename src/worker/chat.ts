@@ -19,8 +19,20 @@ import type {
   HandoffWorkspace,
   PrDetail
 } from '../protocol.ts'
-import { AGENTS, agentStampLabel, isAgentId, isChatMode, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
-import { claudeEnv, claudeLoginMessage, isClaudeLoginError, type ClaudeAccount } from './claudeAccount.ts'
+import {
+  AGENTS,
+  agentStampLabel,
+  claudeEnv,
+  claudeLoginMessage,
+  isAgentId,
+  isChatMode,
+  isClaudeLoginError,
+  modelArgs,
+  planTurn,
+  prettyModel,
+  type CatalogModel,
+  type ClaudeAccount
+} from './agents.ts'
 import { modeRules, READ_ONLY_RULES, type Checkout } from './modes.ts'
 import type { CommandError, Runner, Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
@@ -938,9 +950,9 @@ export function handoffPrompt(handoff: Handoff): string {
 
 // ---------------------------------------------------------------- messages to running agents
 
-// Besides claudeAccount.ts (which only reads), the only code that runs the `orca` command, and the only way a hand-off reaches an agent that is
-// already open. Orca's plugin API can't do it: `terminal.sendText` types over prompts and drafts,
-// and nothing reaches chats. To stop sending, make `chats` reject: the form then copies the message.
+// Besides ClaudeAccounts in agents.ts (which only reads), the only code that runs the `orca`
+// command, and the only way a hand-off reaches an agent that is already open. Orca's plugin API
+// can't do it: `terminal.sendText` types over prompts and drafts, and nothing reaches chats. To stop sending, make `chats` reject: the form then copies the message.
 //
 // It lists agents and sends to one of them, nothing else. Text always travels as one argument or on
 // stdin, never through a shell. The plugin's worker gets ORCA_USER_DATA_PATH, so the command talks
