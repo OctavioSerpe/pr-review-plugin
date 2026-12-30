@@ -1,25 +1,50 @@
 // The Batch Hub: several PRs opened together (links pasted at once) in one tab. A Linear-style
 // list with counters and filters, every row loading on its own; a click opens the full PR view in
 // place, and the agent on the right sees the whole group.
-import type { BatchItem, BatchPr, PrRefWire } from '../protocol.ts'
+import type { BatchItem, BatchPr, MergeMethod, PrDetail, PrRefWire, PrSummary } from '../protocol.ts'
 import { mergeDiffStats, summarizeDiffCategories, type DiffStats } from '../shared/fileCategory.ts'
-import { t, tn } from '../shared/i18n.ts'
+import { t, tn, type MessageKey } from '../shared/i18n.ts'
 import { batchPrSlug, cleanBatchPrs, extractPrRefs, MAX_BATCH_PRS, type BatchPointerFile } from '../shared/keys.ts'
 import { addToGroup } from '../shared/promote.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
-import { batchCounts, batchRepos, filterBatch, itemKey, type BatchFilter } from './batchModel.ts'
+import {
+  batchCounts,
+  batchRepos,
+  canMergeRow,
+  filterBatch,
+  itemKey,
+  MERGE_METHODS,
+  mergeJob,
+  mergeJobs,
+  mergeRows,
+  mergeTally,
+  rowDeleteBranch,
+  rowMethod,
+  runMerges,
+  selectMergeRows,
+  updateMergeRow,
+  type BatchFilter,
+  type MergeDefaults,
+  type MergeJob,
+  type MergeRow,
+  type MergeRunResult,
+  type MergeWarning
+} from './batchModel.ts'
 import { BatchSwitcher, repoChip } from './batchSwitcher.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
-import { avatar, h, icon, relTime, replace } from './dom.ts'
+import { autosize, avatar, h, icon, relTime, replace, submitHint, submitOnModEnter } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
-import { prWebUrl } from './review.ts'
+import { defaultMergeMessage, prWebUrl } from './review.ts'
 import { afterPaint, batchUiKey, cleanBatchUiState, uiStates, type BatchUiState } from './uiState.ts'
 
 interface BatchPrefs {
   chatOpen: boolean
   chatWidth: number
+  /** The batch merge's default method, picked from the header's split button. */
+  mergeMethod: MergeMethod
+  deleteBranch: boolean
 }
 
 const PREFS_KEY = 'prefs:batch'
@@ -54,7 +79,10 @@ export class BatchView {
   private refreshing = false
   private editingTitle = false
   private addText = ''
-  private prefs: BatchPrefs = { chatOpen: true, chatWidth: 420 }
+  private prefs: BatchPrefs = { chatOpen: true, chatWidth: 420, mergeMethod: 'squash', deleteBranch: false }
+  /** The header's "Squash & merge all" method menu is open. */
+  private mergeMenuOpen = false
+  private mergeDialog: BatchMergeDialog | null = null
   private compact = false
   private hintEl: HTMLElement | null = null
   private width = 1200
@@ -146,6 +174,7 @@ export class BatchView {
     })
     this.wireResizer()
     document.addEventListener('keydown', this.onDocKey)
+    document.addEventListener('mousedown', this.onDocDown)
     this.subs.push(
       orca.plugin.on('batch.item', (p) => {
         if (p.id !== this.id) return
@@ -160,6 +189,8 @@ export class BatchView {
     parent.replaceChildren(this.el)
     const [stored, savedUi] = await Promise.all([load<Partial<BatchPrefs>>(PREFS_KEY, {}), uiStates().load(this.uiKey)])
     this.prefs = { ...this.prefs, ...(stored && typeof stored === 'object' ? stored : {}) }
+    if (!MERGE_METHODS.includes(this.prefs.mergeMethod)) this.prefs.mergeMethod = 'squash'
+    this.prefs.deleteBranch = this.prefs.deleteBranch === true
     const ui = cleanBatchUiState(savedUi)
     this.ui = ui
     if (ui.statusFilter) this.filter = ui.statusFilter
@@ -221,6 +252,8 @@ export class BatchView {
     this.saveUi()
     void uiStates().flush(this.uiKey)
     this.disposed = true
+    this.mergeDialog?.dispose()
+    this.mergeDialog = null
     this.switcher.dispose()
     this.prView?.dispose()
     this.prView = null
@@ -229,6 +262,7 @@ export class BatchView {
     for (const s of this.subs) s.dispose()
     this.subs = []
     document.removeEventListener('keydown', this.onDocKey)
+    document.removeEventListener('mousedown', this.onDocDown)
   }
 
   // ------------------------------------------------------------------ data
@@ -485,10 +519,24 @@ export class BatchView {
   private onDocKey = (e: KeyboardEvent): void => {
     // The PR view in place handles its own keys.
     if (this.prView) return
+    if (e.key === 'Escape' && this.mergeMenuOpen) {
+      this.mergeMenuOpen = false
+      this.renderTop()
+      return
+    }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
       e.preventDefault()
       this.toggleChat()
     }
+  }
+
+  /** A click outside the "Squash & merge all" split button closes its menu. */
+  private onDocDown = (e: MouseEvent): void => {
+    if (!this.mergeMenuOpen) return
+    const target = e.target as Element | null
+    if (target?.closest?.('.bh-merge-all')) return
+    this.mergeMenuOpen = false
+    this.renderTop()
   }
 
   private queuePaint(): void {
@@ -578,6 +626,7 @@ export class BatchView {
     )
     replace(
       this.actionsSlot,
+      this.mergeAllControl(c.open, c.loading),
       h(
         'button',
         {
@@ -607,6 +656,146 @@ export class BatchView {
         t('pr.agent')
       )
     )
+  }
+
+  /** `Squash & merge all (N)` with its method menu: hidden once no PR of the group is open, off
+   *  while rows are still loading and none is open yet. */
+  private mergeAllControl(open: number, loading: number): HTMLElement | null {
+    if (open === 0 && loading === 0) return null
+    const method = this.prefs.mergeMethod
+    const menu = this.mergeMenuOpen
+      ? h(
+          'div',
+          { class: 'pop menu', role: 'menu' },
+          MERGE_METHODS.map((m) =>
+            h(
+              'button',
+              {
+                class: `menu-item${m === method ? ' on' : ''}`,
+                role: 'menuitemradio',
+                'aria-checked': m === method ? 'true' : 'false',
+                onClick: () => {
+                  this.prefs.mergeMethod = m
+                  void save(PREFS_KEY, this.prefs)
+                  this.mergeMenuOpen = false
+                  this.renderTop()
+                }
+              },
+              h('span', { class: 'menu-check' }, m === method ? icon('check', 12) : null),
+              h('span', { class: 'grow' }, h('div', null, methodLabel(m)), h('div', { class: 'xs muted' }, methodHelp(m)))
+            )
+          )
+        )
+      : null
+    return h(
+      'div',
+      { class: 'split-btn pop-anchor bh-merge-all' },
+      h(
+        'button',
+        { class: 'btn btn-xs btn-merge', disabled: open === 0, title: t('bm.allTitle'), onClick: () => this.openMerge(this.prs, false) },
+        icon('merged', 12),
+        this.compact ? String(open) : mergeAllLabel(method, open)
+      ),
+      h(
+        'button',
+        {
+          class: 'btn btn-xs btn-merge caret',
+          disabled: open === 0,
+          title: t('bm.chooseMethod'),
+          'aria-label': t('bm.chooseMethod'),
+          'aria-haspopup': 'menu',
+          'aria-expanded': this.mergeMenuOpen ? 'true' : 'false',
+          onClick: () => {
+            this.mergeMenuOpen = !this.mergeMenuOpen
+            this.renderTop()
+          }
+        },
+        icon('chevron-down', 11)
+      ),
+      menu
+    )
+  }
+
+  // ------------------------------------------------------------------ merge
+
+  /** Opens the merge dialog: one PR (a row's Merge) or the group's open PRs with a breakdown. */
+  private openMerge(prs: BatchPr[], single: boolean): void {
+    if (this.mergeDialog) return
+    const rows = mergeRows(prs, this.items)
+    if (rows.length === 0) {
+      toast(t('bm.noneOpen'), 'info')
+      return
+    }
+    if (this.mergeMenuOpen) {
+      this.mergeMenuOpen = false
+      this.renderTop()
+    }
+    this.mergeDialog = new BatchMergeDialog(
+      {
+        defaults: () => ({ method: this.prefs.mergeMethod, deleteBranch: this.prefs.deleteBranch }),
+        saveDefaults: (d) => {
+          this.prefs.mergeMethod = d.method
+          this.prefs.deleteBranch = d.deleteBranch
+          void save(PREFS_KEY, this.prefs)
+          if (!this.disposed) this.renderTop()
+        },
+        // Read again (not from the cache): its head commit is what the merge must match.
+        detail: (p) => request('pr.get', { repo: batchPrSlug(p), number: p.number, force: true }, { timeoutMs: 90_000 }),
+        merge: (job, detail) => this.mergeOne(job, detail),
+        finished: (result, done) => this.afterMerges(result, done, single),
+        closed: () => {
+          this.mergeDialog = null
+        }
+      },
+      rows,
+      single
+    )
+    this.mergeDialog.open()
+  }
+
+  /** One merge with `pr.merge` (GitHub or GitLab, as the repo's account), refusing a head that
+   *  moved past the commit read when the dialog opened; the row turns Merged at once. */
+  private async mergeOne(job: MergeJob, detail: PrDetail): Promise<{ merged: boolean }> {
+    const p = job.row.pr
+    const repo = batchPrSlug(p)
+    const out = await request(
+      'pr.merge',
+      {
+        repo,
+        number: p.number,
+        method: job.method,
+        deleteBranch: job.deleteBranch,
+        headOid: detail.headRefOid,
+        quiet: true,
+        ...(job.subject !== undefined ? { subject: job.subject, body: job.body ?? '' } : {})
+      },
+      { timeoutMs: 150_000 }
+    )
+    const merged = out.pr?.state === 'MERGED'
+    const key = itemKey(repo, p.number)
+    this.warmed.delete(key)
+    const item = this.items.get(key)
+    if (item?.pr) this.items.set(key, { ...item, pr: mergedSummary(item.pr, out.pr) })
+    // Accepted but still open (GitHub catching up, a GitLab pipeline): read the row again soon.
+    if (!merged)
+      setTimeout(() => {
+        if (!this.disposed) void this.loadRows([p], true, true)
+      }, 4000)
+    if (!this.disposed) this.queuePaint()
+    return { merged }
+  }
+
+  private afterMerges(result: MergeRunResult, rows: MergeRow[], single: boolean): void {
+    if (single) {
+      const row = rows[0]
+      if (!row) return
+      if (row.status === 'merged') toast(row.accepted ? t('pr.mergeAccepted') : t('pr.merged', { n: row.pr.number }), row.accepted ? 'info' : 'success')
+      else if (row.status === 'error') toast(t('pr.mergeFailed', { error: row.error ?? '' }), 'error')
+      return
+    }
+    if (result.merged === 0 && result.failed === 0) return
+    if (result.failed === 0) toast(tn(result.merged, 'bm.doneOne', 'bm.doneAll'), 'success')
+    else toast(t('bm.doneToast', { merged: result.merged, failed: result.failed }), result.merged > 0 ? 'info' : 'error')
   }
 
   private renderNav(): void {
@@ -747,9 +936,18 @@ export class BatchView {
       e.stopPropagation()
       fn()
     }
+    const open = this.items.get(itemKey(batchPrSlug(p), p.number))?.pr?.state === 'OPEN'
     return h(
       'div',
       { class: 'bh-actions' },
+      open
+        ? h(
+            'button',
+            { class: 'btn btn-xs bh-merge', title: t('bm.rowMergeTitle'), 'aria-label': t('bm.rowMergeTitle'), onClick: stop(() => this.openMerge([p], true)) },
+            icon('merged', 12),
+            t('bm.rowMerge')
+          )
+        : null,
       h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: stop(() => void this.openTab(p)) }, icon('tab', 13)),
       h(
         'button',
@@ -831,4 +1029,553 @@ export class BatchView {
 function tag<T extends Element | null>(el: T, cls: string): T {
   el?.classList.add(cls)
   return el
+}
+
+// ------------------------------------------------------------------ the merge dialog
+
+function methodLabel(m: MergeMethod): string {
+  return t(m === 'squash' ? 'bm.squash' : m === 'merge' ? 'bm.merge' : 'bm.rebase')
+}
+
+function methodHelp(m: MergeMethod): string {
+  return t(m === 'squash' ? 'merge.squashHelp' : m === 'merge' ? 'merge.mergeHelp' : 'merge.rebaseHelp')
+}
+
+function mergeAllLabel(m: MergeMethod, n: number): string {
+  return t(m === 'squash' ? 'bm.allSquash' : m === 'merge' ? 'bm.allMerge' : 'bm.allRebase', { n })
+}
+
+function confirmAllLabel(m: MergeMethod, n: number): string {
+  return t(m === 'squash' ? 'bm.confirmSquash' : m === 'merge' ? 'bm.confirmMerge' : 'bm.confirmRebase', { n })
+}
+
+const WARNING_LABELS: Record<MergeWarning, MessageKey> = {
+  draft: 'bm.warnDraft',
+  conflicts: 'bm.warnConflicts',
+  failing: 'bm.warnFailing',
+  changes: 'bm.warnChanges'
+}
+
+function warningBadge(w: MergeWarning): HTMLElement {
+  return h('span', { class: `badge bm-warn ${w === 'draft' ? 'tone-pending' : 'tone-failure'}`, title: t('bm.warnTitle') }, icon('warning', 11), t(WARNING_LABELS[w]))
+}
+
+/** The hub's row after a merge: its state (and checks) as the code host answered. */
+function mergedSummary(prev: PrSummary, next: PrDetail | null): PrSummary {
+  if (!next) return prev
+  return { ...prev, state: next.state, isDraft: next.isDraft, mergeable: next.mergeable, checks: next.checks, reviewDecision: next.reviewDecision, updatedAt: next.updatedAt || prev.updatedAt }
+}
+
+interface MergeDialogHost {
+  defaults(): MergeDefaults
+  saveDefaults(defaults: MergeDefaults): void
+  detail(p: BatchPr): Promise<PrDetail>
+  merge(job: MergeJob, detail: PrDetail): Promise<{ merged: boolean }>
+  /** A run ended (the rows hold each PR's outcome). */
+  finished(result: MergeRunResult, rows: MergeRow[]): void
+  closed(): void
+}
+
+/** How many PR details the dialog reads at once. */
+const DETAIL_CONCURRENCY = 3
+
+/**
+ * The merge dialog, native and modal (Esc closes it, ⌘↵ / Ctrl+↵ confirms). `single`: one PR with
+ * its method, commit title and message, and branch deletion. Otherwise the group's open PRs, one
+ * row each: a tick (ready PRs ticked, ones with a warning not), a method and branch-deletion
+ * override, an optional commit message, and "Merge just this one". Confirm merges the ticked PRs
+ * one by one, each row showing Waiting → Merging… → Merged or Error, and a failure moves on.
+ */
+class BatchMergeDialog {
+  private readonly dialog: HTMLDialogElement
+  private readonly headEl = h('div', { class: 'bm-head' })
+  private readonly controlsEl = h('div', { class: 'bm-controls' })
+  private readonly listEl: HTMLElement
+  private readonly footEl = h('div', { class: 'bm-foot' })
+  private readonly confirmBtn: HTMLButtonElement
+  private readonly rowEls = new Map<string, { el: HTMLElement; head: HTMLElement; editor: HTMLElement | null }>()
+  private readonly details = new Map<string, PrDetail>()
+  private readonly detailLoads = new Map<string, Promise<PrDetail>>()
+  /** Rows whose commit title or message the user typed. */
+  private readonly edited = new Set<string>()
+  /** Batch rows with their commit message editor open. */
+  private readonly expanded = new Set<string>()
+  private defaults: MergeDefaults
+  private running = false
+  private stopAsked = false
+  private last: MergeRunResult | null = null
+  private disposed = false
+
+  constructor(
+    private readonly host: MergeDialogHost,
+    private readonly rows: MergeRow[],
+    private readonly single: boolean
+  ) {
+    this.defaults = { ...host.defaults() }
+    if (single) {
+      for (const row of rows) {
+        row.include = true
+        row.touched = true
+      }
+    }
+    this.listEl = h('div', { class: single ? 'bm-one' : 'bm-list', role: single ? null : 'list' })
+    this.confirmBtn = h('button', { class: 'btn btn-sm btn-merge', type: 'button', onClick: () => void this.confirm() }) as HTMLButtonElement
+    this.dialog = h(
+      'dialog',
+      { class: `bm${single ? ' bm-single' : ''}`, 'aria-label': single ? t('bm.rowMergeTitle') : t('bm.title') },
+      this.headEl,
+      this.controlsEl,
+      this.listEl,
+      this.footEl
+    ) as HTMLDialogElement
+    // Esc closes, except while merging (the run would go on unseen).
+    this.dialog.addEventListener('cancel', (e: Event) => {
+      if (this.running) e.preventDefault()
+    })
+    this.dialog.addEventListener('close', () => {
+      this.dialog.remove()
+      this.host.closed()
+    })
+    // A click on the backdrop lands on the dialog itself.
+    this.dialog.addEventListener('mousedown', (e: MouseEvent) => {
+      if (e.target === this.dialog && !this.running) this.dialog.close()
+    })
+    // The hub's own shortcuts (⌘J…) stay out of the dialog.
+    this.dialog.addEventListener('keydown', (e: KeyboardEvent) => e.stopPropagation())
+    submitOnModEnter(this.dialog, this.confirmBtn)
+  }
+
+  open(): void {
+    if (this.single) for (const row of this.rows) this.resetMessage(row)
+    document.body.append(this.dialog)
+    this.paint()
+    this.dialog.showModal()
+    requestAnimationFrame(() => {
+      const subject = this.single ? this.listEl.querySelector<HTMLInputElement>('.bm-subject') : null
+      if (subject && !subject.closest('[hidden]')) {
+        subject.focus()
+        subject.setSelectionRange(0, 0)
+        subject.scrollLeft = 0
+      } else this.confirmBtn.focus()
+    })
+    void this.loadDetails()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    if (this.dialog.open) this.dialog.close()
+    else this.dialog.remove()
+  }
+
+  // ---------------------------------------------------------------- data
+
+  private async loadDetails(): Promise<void> {
+    const queue = [...this.rows]
+    const next = async (): Promise<void> => {
+      for (let row = queue.shift(); row && !this.disposed; row = queue.shift()) await this.loadDetail(row).catch(() => undefined)
+    }
+    await Promise.all(Array.from({ length: DETAIL_CONCURRENCY }, next))
+  }
+
+  /** The PR's detail (head commit, commits, merge state), read once per dialog. */
+  private loadDetail(row: MergeRow): Promise<PrDetail> {
+    const have = this.details.get(row.key)
+    if (have) return Promise.resolve(have)
+    let load = this.detailLoads.get(row.key)
+    if (!load) {
+      load = this.host.detail(row.pr).then(
+        (detail) => {
+          this.details.set(row.key, detail)
+          if (row.status === 'idle' || row.status === 'error') updateMergeRow(row, detail)
+          if (!this.disposed) {
+            this.resetMessage(row)
+            this.paintRow(row)
+            this.paintFoot()
+          }
+          return detail
+        },
+        (error: unknown) => {
+          this.detailLoads.delete(row.key)
+          throw error
+        }
+      )
+      this.detailLoads.set(row.key, load)
+    }
+    return load
+  }
+
+  private async mergeOne(job: MergeJob): Promise<{ merged: boolean }> {
+    let detail: PrDetail
+    try {
+      detail = await this.loadDetail(job.row)
+    } catch (error) {
+      throw new Error(t('bm.detailFailed', { error: errorText(error) }))
+    }
+    if (detail.state === 'MERGED') return { merged: true }
+    return this.host.merge(job, detail)
+  }
+
+  /** Merges the ticked rows (or just `only`), in order, going on past failures. */
+  private async confirm(only?: MergeRow): Promise<void> {
+    if (this.running) return
+    const jobs = only ? (canMergeRow(only) ? [mergeJob(only, this.defaults)] : []) : mergeJobs(this.rows, this.defaults)
+    if (jobs.length === 0) return
+    this.running = true
+    this.stopAsked = false
+    this.paint()
+    const result = await runMerges(jobs, (job) => this.mergeOne(job), {
+      onChange: (row) => {
+        if (this.disposed) return
+        this.paintRow(row)
+        this.paintFoot()
+      },
+      stop: () => this.stopAsked,
+      describe: errorText
+    })
+    this.running = false
+    this.last = result
+    this.host.finished(result, this.rows)
+    if (this.disposed) return
+    if (this.single && result.failed === 0 && result.merged > 0) {
+      this.dialog.close()
+      return
+    }
+    this.paint()
+  }
+
+  private setDefaults(next: Partial<MergeDefaults>): void {
+    this.defaults = { ...this.defaults, ...next }
+    this.host.saveDefaults(this.defaults)
+    for (const row of this.rows) this.resetMessage(row)
+    this.paint()
+  }
+
+  // ---------------------------------------------------------------- commit messages
+
+  private defaultMessage(row: MergeRow): { subject: string; body: string } {
+    const detail = this.details.get(row.key)
+    return defaultMergeMessage(
+      { number: row.pr.number, title: row.summary.title, headRefName: row.summary.headRefName, commits: detail?.commits ?? [] },
+      rowMethod(row, this.defaults)
+    )
+  }
+
+  /** Back to the default message for the row's method, unless the user typed one. A single PR
+   *  always sends its message (as the PR view does); a batch row only when edited. */
+  private resetMessage(row: MergeRow): void {
+    if (this.edited.has(row.key)) return
+    if (this.single) row.message = rowMethod(row, this.defaults) === 'rebase' ? null : this.defaultMessage(row)
+    const parts = this.rowEls.get(row.key)
+    if (parts?.editor) {
+      const next = this.editorEl(row)
+      parts.editor.replaceWith(next)
+      parts.editor = next
+    }
+  }
+
+  private editorEl(row: MergeRow): HTMLElement {
+    const msg = row.message ?? this.defaultMessage(row)
+    const subject = h('input', { class: 'input bm-subject', value: msg.subject, placeholder: t('merge.subjectPlaceholder'), 'aria-label': t('merge.subjectPlaceholder'), disabled: this.running }) as HTMLInputElement
+    const body = h('textarea', { class: 'textarea', rows: 3, value: msg.body, placeholder: t('merge.bodyPlaceholder'), 'aria-label': t('merge.bodyAria'), disabled: this.running }) as HTMLTextAreaElement
+    autosize(body, 200)
+    const sync = () => {
+      this.edited.add(row.key)
+      row.message = { subject: subject.value, body: body.value }
+    }
+    subject.addEventListener('input', sync)
+    body.addEventListener('input', sync)
+    return h(
+      'div',
+      { class: 'bm-editor', hidden: rowMethod(row, this.defaults) === 'rebase' },
+      h('label', { class: 'field-label' }, t('merge.title')),
+      subject,
+      h('label', { class: 'field-label' }, t('merge.message')),
+      body,
+      this.single ? null : h('div', { class: 'xs muted bm-editor-hint' }, t('bm.messageDefault'))
+    )
+  }
+
+  // ---------------------------------------------------------------- render
+
+  private paint(): void {
+    this.paintHead()
+    this.paintControls()
+    this.paintList()
+    this.paintFoot()
+  }
+
+  private paintHead(): void {
+    const close = h(
+      'button',
+      { class: 'icon-btn sm bm-close', type: 'button', title: t('common.close'), 'aria-label': t('common.close'), disabled: this.running, onClick: () => this.dialog.close() },
+      icon('x', 14)
+    )
+    if (this.single) {
+      const row = this.rows[0]
+      replace(
+        this.headEl,
+        h(
+          'div',
+          { class: 'grow bm-head-text' },
+          h('div', { class: 'bm-title' }, methodLabel(this.defaults.method)),
+          h('div', { class: 'bm-meta' }, repoChip(batchPrSlug(row.pr)), h('span', { class: 'mono muted' }, `#${row.pr.number}`), h('span', { class: 'ellipsis', title: row.summary.title }, row.summary.title))
+        ),
+        close
+      )
+      return
+    }
+    replace(
+      this.headEl,
+      h('div', { class: 'grow bm-head-text' }, h('div', { class: 'bm-title' }, t('bm.title')), h('div', { class: 'bm-meta' }, tn(this.rows.length, 'bm.metaOne', 'bm.meta'))),
+      close
+    )
+  }
+
+  private paintControls(): void {
+    const seg = h(
+      'div',
+      { class: 'seg bm-seg', role: 'radiogroup', 'aria-label': t('bm.method') },
+      MERGE_METHODS.map((m) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: m === this.defaults.method ? 'on' : '',
+            role: 'radio',
+            'aria-checked': m === this.defaults.method ? 'true' : 'false',
+            title: methodHelp(m),
+            disabled: this.running,
+            onClick: () => {
+              if (m !== this.defaults.method) this.setDefaults({ method: m })
+            }
+          },
+          methodLabel(m)
+        )
+      )
+    )
+    const del = h('input', {
+      type: 'checkbox',
+      checked: this.defaults.deleteBranch,
+      disabled: this.running,
+      onChange: (e: Event) => this.setDefaults({ deleteBranch: (e.target as HTMLInputElement).checked })
+    })
+    if (this.single) {
+      const row = this.rows[0]
+      replace(
+        this.controlsEl,
+        seg,
+        h('div', { class: 'small muted bm-into' }, methodHelp(this.defaults.method), ' ', t('merge.intoBase', { method: methodLabel(this.defaults.method), base: row.summary.baseRefName }), '.'),
+        h('label', { class: 'checkbox bm-del' }, del, h('span', null, t('merge.deleteBranchBefore'), h('span', { class: 'branch' }, row.summary.headRefName), t('merge.deleteBranchAfter')))
+      )
+      return
+    }
+    replace(
+      this.controlsEl,
+      h('div', { class: 'bm-field' }, h('span', { class: 'bm-label' }, t('bm.method')), seg),
+      h('label', { class: 'checkbox bm-del', title: t('bm.deleteBranchesTitle') }, del, h('span', null, t('bm.deleteBranches')))
+    )
+  }
+
+  private paintList(): void {
+    this.rowEls.clear()
+    replace(this.listEl, this.rows.map((row) => this.rowEl(row)))
+  }
+
+  private rowEl(row: MergeRow): HTMLElement {
+    const head = h('div', { class: 'bm-row-head' })
+    const open = this.single || this.expanded.has(row.key)
+    const editor = open ? this.editorEl(row) : null
+    const el = h('div', { class: 'bm-row', role: this.single ? null : 'listitem' }, head, editor)
+    this.rowEls.set(row.key, { el, head, editor })
+    this.paintRow(row)
+    return el
+  }
+
+  private paintRow(row: MergeRow): void {
+    const parts = this.rowEls.get(row.key)
+    if (!parts) return
+    parts.el.className = `bm-row ${row.status}${row.include && row.status !== 'merged' ? ' on' : ''}`
+    const pr = this.details.get(row.key) ?? row.summary
+    const status = this.statusText(row)
+    if (this.single) {
+      replace(
+        parts.head,
+        pr.checks.state === 'none' ? null : checksBadge(pr.checks),
+        ...row.warnings.map(warningBadge),
+        status
+      )
+      parts.head.hidden = !status && row.warnings.length === 0 && pr.checks.state === 'none'
+      return
+    }
+    const locked = this.running || row.status === 'merged'
+    const method = rowMethod(row, this.defaults)
+    const check = h('input', {
+      type: 'checkbox',
+      class: 'bm-check',
+      checked: row.include && row.status !== 'merged',
+      disabled: locked,
+      'aria-label': t('bm.include', { n: row.pr.number }),
+      onChange: (e: Event) => {
+        row.include = (e.target as HTMLInputElement).checked
+        row.touched = true
+        parts.el.classList.toggle('on', row.include)
+        this.paintFoot()
+      }
+    })
+    const select = h(
+      'select',
+      {
+        class: 'select bm-method',
+        disabled: locked,
+        title: t('bm.methodFor', { n: row.pr.number }),
+        'aria-label': t('bm.methodFor', { n: row.pr.number }),
+        onChange: (e: Event) => {
+          const value = (e.target as HTMLSelectElement).value
+          row.method = MERGE_METHODS.includes(value as MergeMethod) ? (value as MergeMethod) : null
+          this.resetMessage(row)
+          this.paintRow(row)
+        }
+      },
+      h('option', { value: '' }, t('bm.methodDefault', { method: methodLabel(this.defaults.method) })),
+      MERGE_METHODS.map((m) => h('option', { value: m }, methodLabel(m)))
+    ) as HTMLSelectElement
+    select.value = row.method ?? ''
+    const del = h('input', {
+      type: 'checkbox',
+      checked: rowDeleteBranch(row, this.defaults),
+      disabled: locked,
+      onChange: (e: Event) => {
+        row.deleteBranch = (e.target as HTMLInputElement).checked
+      }
+    })
+    const editing = this.expanded.has(row.key)
+    replace(
+      parts.head,
+      check,
+      h('span', { class: 'bm-state' }, this.statusIcon(row)),
+      repoChip(batchPrSlug(row.pr)),
+      h('span', { class: 'bh-num mono' }, `#${row.pr.number}`),
+      h(
+        'div',
+        { class: 'bm-text' },
+        h('div', { class: 'bm-row-title ellipsis', title: row.summary.title }, row.summary.title),
+        h('div', { class: 'bm-badges' }, pr.checks.state === 'none' ? null : checksBadge(pr.checks), ...row.warnings.map(warningBadge), status)
+      ),
+      h(
+        'div',
+        { class: 'bm-row-controls' },
+        select,
+        h('label', { class: 'checkbox bm-row-del', title: t('bm.deleteBranchTitle', { branch: row.summary.headRefName }) }, del, h('span', null, t('bm.deleteBranch'))),
+        h(
+          'button',
+          {
+            class: `icon-btn sm${editing ? ' active' : ''}`,
+            type: 'button',
+            title: t('bm.editMessage'),
+            'aria-label': t('bm.editMessage'),
+            'aria-pressed': editing ? 'true' : 'false',
+            disabled: locked || method === 'rebase',
+            onClick: () => this.toggleEditor(row)
+          },
+          icon('pencil', 13)
+        ),
+        h(
+          'button',
+          { class: 'btn btn-xs btn-ghost bm-just', type: 'button', title: t('bm.justThis'), disabled: locked, onClick: () => void this.confirm(row) },
+          icon('merged', 12),
+          h('span', { class: 'bm-just-label' }, t('bm.justThis'))
+        )
+      )
+    )
+    if (parts.editor) {
+      parts.editor.hidden = method === 'rebase'
+      for (const field of parts.editor.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) field.disabled = locked
+    }
+  }
+
+  private toggleEditor(row: MergeRow): void {
+    const parts = this.rowEls.get(row.key)
+    if (!parts) return
+    if (this.expanded.delete(row.key)) {
+      parts.editor?.remove()
+      parts.editor = null
+    } else {
+      this.expanded.add(row.key)
+      parts.editor = this.editorEl(row)
+      parts.el.append(parts.editor)
+      parts.editor.querySelector<HTMLInputElement>('input')?.focus()
+    }
+    this.paintRow(row)
+  }
+
+  private statusIcon(row: MergeRow): Element {
+    if (row.status === 'waiting') return icon('clock', 14, 'muted')
+    if (row.status === 'merging') return h('span', { class: 'spinner sm' })
+    if (row.status === 'merged') return icon('merged', 14, 'c-purple')
+    if (row.status === 'error') return icon('x-circle', 14, 'c-red')
+    return stateIcon(this.details.get(row.key) ?? row.summary, 14)
+  }
+
+  private statusText(row: MergeRow): HTMLElement | null {
+    if (row.status === 'waiting') return h('span', { class: 'bm-status muted' }, t('bm.waiting'))
+    if (row.status === 'merging') return h('span', { class: 'bm-status' }, h('span', { class: 'spinner sm' }), t('bm.merging'))
+    if (row.status === 'merged') return h('span', { class: 'bm-status c-purple' }, icon('check', 11), row.accepted ? t('bm.accepted') : t('bm.merged'))
+    if (row.status === 'error') return h('span', { class: 'bm-status c-red ellipsis', title: row.error ?? '' }, icon('x', 11), t('bm.error', { error: row.error ?? '' }))
+    return null
+  }
+
+  private paintFoot(): void {
+    const tally = mergeTally(this.rows)
+    const method = this.defaults.method
+    this.confirmBtn.disabled = this.running || tally.selected === 0
+    if (this.running) replace(this.confirmBtn, h('span', { class: 'spinner sm' }), t('bm.merging'))
+    else if (this.single) replace(this.confirmBtn, icon('merged', 13), t('pr.confirmMerge', { method: methodLabel(method) }), submitHint())
+    else replace(this.confirmBtn, icon('merged', 13), confirmAllLabel(method, tally.selected), submitHint())
+    const cancel = this.running
+      ? h(
+          'button',
+          {
+            class: 'btn btn-sm btn-ghost',
+            type: 'button',
+            disabled: this.single || this.stopAsked,
+            onClick: () => {
+              this.stopAsked = true
+              this.paintFoot()
+            }
+          },
+          t('bm.stop')
+        )
+      : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onClick: () => this.dialog.close() }, this.last ? t('common.close') : t('common.cancel'))
+    if (this.single) {
+      replace(this.footEl, h('span', { class: 'grow' }), cancel, this.confirmBtn)
+      return
+    }
+    const link = (label: string, which: 'all' | 'ready' | 'none') =>
+      h(
+        'button',
+        {
+          class: 'link-btn',
+          type: 'button',
+          disabled: this.running,
+          onClick: () => {
+            selectMergeRows(this.rows, which)
+            for (const row of this.rows) this.paintRow(row)
+            this.paintFoot()
+          }
+        },
+        label
+      )
+    replace(
+      this.footEl,
+      h(
+        'div',
+        { class: 'bm-tally' },
+        h('div', null, h('b', null, t('bm.tally', { selected: tally.selected, total: tally.total - tally.merged, ready: tally.ready })), ' · ', link(t('bm.selectAll'), 'all'), ' · ', link(t('bm.selectReady'), 'ready'), ' · ', link(t('bm.selectNone'), 'none')),
+        h('div', { class: 'xs muted' }, this.last && !this.running ? t('bm.done', { merged: tally.merged, failed: tally.failed }) : t('bm.keepGoing'))
+      ),
+      h('span', { class: 'grow' }),
+      cancel,
+      this.confirmBtn
+    )
+  }
 }

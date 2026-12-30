@@ -20,6 +20,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 - **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
 - **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
+- **Batch Squash & Merge all (with per-PR breakdown & branch deletion):** merge every open PR of a Batch Hub in one go. A PR-by-PR breakdown ticks the ready ones, flags Draft, Failing checks, Conflicts and Changes requested, and lets each PR pick its own method, branch deletion and commit message. Merges run one by one with live progress, and a failure never stops the rest. Each row also has its own **Merge**.
 - **Batch PR Switcher:** inside a hub, `‹  2 / 8 · repo#412 ▾  ›` in the PR header moves to the previous or next PR, or opens a searchable list of the whole group to jump straight to any of them.
 - **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
@@ -44,12 +45,24 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 Copy a message with several PR links, for example a Slack thread asking for reviews of a release, and press `Cmd+Option+Shift+P`, or paste it into the panel's open bar. PR Review finds every GitHub PR link and `owner/repo#123` in the text, keeps their order and drops repeats. One PR opens directly, as always. Two or more open a **Batch Hub**: one tab for the whole group.
 
-- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
+- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Squash & merge all (N)** (see [Batch Squash & Merge all](#batch-squash--merge-all)), **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
 - **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
 - **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, the PR's status (see [Review status, at a glance](#review-status-at-a-glance)) and its [net lines](#net-lines-implementation-vs-tests-docs-scripts-and-dependencies) (hover for the breakdown). Next to the search, the net lines of every PR on screen, added up. In a narrow tab the less important badges hide first, and the status badges keep their icon and names while their words move to the tooltip. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
-- **Row buttons** (on hover): open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
+- **Row buttons** (on hover): **Merge** an open PR right from the list, open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
 - **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
+
+### Batch Squash & Merge all
+
+**Merge one PR from its row.** Hover an open PR and press **Merge**: a clean dialog for that PR alone, with **Squash & merge** (the default), **Merge commit** or **Rebase & merge**, the commit title and message (pre-filled from the PR title and its commits) and **Delete branch**. `Cmd+Enter` (`Ctrl+Enter`) merges and `Esc` closes. The row turns **Merged** right away.
+
+**Merge the whole group with a PR-by-PR breakdown.** **Squash & merge all (N)** in the header counts the group's open PRs (it hides once none is left open). Its arrow picks the default method: **Squash & merge**, **Merge commit** or **Rebase & merge**, and the button follows it (**Merge all (N)**, **Rebase & merge all (N)**). A click opens the Batch Merge dialog, in the hub's dark or light theme:
+
+- **At the top:** the method for every PR without its own, **Delete branches** for all of them in one click, and a counter such as `4 of 6 selected · 4 ready`, with **Select all**, **Select ready** and **None**.
+- **One row per open PR:** a tick, the repository badge, `#number`, title, checks and status. Ready PRs come ticked. A **Draft**, **Failing checks**, **Conflicts** or **Changes requested** PR comes unticked, with a clear warning badge, and you can still tick it to merge it anyway.
+- **Per-PR overrides:** a compact method picker (for example **Merge commit** on one and **Squash** on the rest), its own **Delete branch**, ✎ to edit that PR's commit title and message, and **Merge just this one** to merge only that PR.
+- **Live, resilient run:** **Confirm Squash & merge (N)** (or `Cmd+Enter`) merges the ticked PRs one by one, in order. Each row goes **Waiting → Merging… → ✓ Merged** or **✕ Error: <reason>**, and a failure moves on to the next PR instead of stopping the batch. **Stop after this one** ends the run after the merge in flight. A failed PR stays ticked, so Confirm again retries just the failures.
+- Every merge goes through the same `pr.merge` as the PR view, with each repository's own `gh` account (or `glab` on GitLab), and passes the head commit read when the dialog opened (`--match-head-commit` on GitHub, `sha` on GitLab), so a push that lands meanwhile stops that PR's merge. The PR's cache is dropped and its row in the hub updates at once.
 
 **Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group. The small **+** next to it adds more PRs to the group right there; the count updates and you stay on the PR.
 
@@ -136,6 +149,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - Edit the commit title and message, pre-filled from the PR title and its commits.
 - Optionally delete the branch after merging.
 - Merges pass `--match-head-commit`, so a push that lands while you review stops the merge.
+- In a Batch Hub, merge one PR from its row or the whole group with [Squash & merge all (N)](#batch-squash--merge-all).
 - Copy the PR's GitHub URL, or open it on GitHub, from the header.
 - **Draft ↔ Ready for review.** On an open PR, the side rail's Status shows **Ready for review** for a draft and **Convert to draft** otherwise (`gh pr ready`, `gh pr ready --undo`).
 
@@ -254,9 +268,9 @@ GitLab supports the main review flow in this plugin, including discussions, inli
 | ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
 | Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
 | ← / → in the image lightbox | Previous / next picture (Home / End: first / last) |
-| ⌘/Ctrl + Enter | Send the form you are in: submit the review (Comment, Approve or Request changes), post an Overview comment, add an inline comment to your review, send a reply, or confirm a merge (Squash, Merge or Rebase) from its title or message. Each submit button shows the hint: `⌘↵` on macOS, `Ctrl↵` elsewhere |
+| ⌘/Ctrl + Enter | Send the form you are in: submit the review (Comment, Approve or Request changes), post an Overview comment, add an inline comment to your review, send a reply, or confirm a merge (Squash, Merge or Rebase) from its title or message, or a Batch Hub's merge dialog. Each submit button shows the hint: `⌘↵` on macOS, `Ctrl↵` elsewhere |
 | ↵ in the chat while the agent answers | Queue the message (see the queue above) |
-| Esc | Close a popover, the image lightbox or the definition tab on screen, cancel an inline comment or a reply, or leave the Overview comment box (the draft stays) |
+| Esc | Close a popover, the merge dialog, the image lightbox or the definition tab on screen, cancel an inline comment or a reply, or leave the Overview comment box (the draft stays) |
 
 ## How It Works (Local & Private)
 

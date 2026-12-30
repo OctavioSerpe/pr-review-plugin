@@ -1172,7 +1172,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         headOid
       })
       invalidate(ref, number, { diff: true })
-      notify(t('w.merged'), `${repoSlug(ref)}#${number}`)
+      if (input.quiet !== true) notify(t('w.merged'), `${repoSlug(ref)}#${number}`)
       // GitHub may take a moment to report MERGED; the frame refreshes again if it still says OPEN.
       const pr = await loadPr(ref, number, 0).catch(() => null)
       return { ok: true as const, pr }

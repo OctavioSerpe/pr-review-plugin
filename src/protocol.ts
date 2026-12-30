@@ -543,6 +543,8 @@ declare module 'orca' {
         body?: string
         /** Refuse to merge if the head moved past this commit. */
         headOid?: string
+        /** No desktop notification (the Batch Hub's batch merge says the result once). */
+        quiet?: boolean
       }
       output: { ok: true; pr: PrDetail | null }
     }
