@@ -13,7 +13,17 @@ import { UPLOAD_CHUNK_SIZE } from './shared/attach.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, PR_LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
-import { isDiffTooLarge, PR_FILES_MAX_PAGES, PR_FILES_PER_PAGE, prFileToWire } from './worker/github.ts'
+import {
+  GitHub,
+  isDiffTooLarge,
+  isReadOnlyGh,
+  isTransientGhError,
+  PR_FILES_MAX_PAGES,
+  PR_FILES_PER_PAGE,
+  PR_LIST_SLIM_FIELDS,
+  prFileToWire,
+  TRANSIENT_RETRY_DELAYS_MS
+} from './worker/github.ts'
 import { assertWorkspaceDir, writePointer } from './worker/pointer.ts'
 import { isLocalDir } from './worker/repos.ts'
 import { listOpenInput } from './ui/prList.ts'
@@ -2653,6 +2663,112 @@ test('isDiffTooLarge spots gh pr diff refusing a PR over 300 files, and nothing 
   assert.equal(isDiffTooLarge(new Error('HTTP 404: Not Found')), false)
   assert.equal(isDiffTooLarge(new Error('HTTP 4060 nope')), false)
   assert.equal(isDiffTooLarge(null), false)
+})
+
+// ------------------------------------------------------------------ GitHub 502/503/504
+
+const GATEWAY_TIMEOUT = 'gh: Gateway Timeout (HTTP 504)'
+const DEMO_REF = { host: 'github.com', owner: 'octo', repo: 'demo' }
+
+/** A GitHub provider over the fake runner, retrying without waiting. */
+function ghProvider(routes: [RegExp, Reply][]) {
+  const runner = fakeRunner(routes)
+  return { runner, github: new GitHub({ run: runner.run, gh: async () => 'gh', retryDelaysMs: [0, 0] }) }
+}
+
+test('isTransientGhError spots GitHub 502, 503, 504 and gateway timeouts, nothing else', () => {
+  assert.equal(isTransientGhError(new Error(GATEWAY_TIMEOUT)), true)
+  assert.equal(isTransientGhError({ message: 'gh pr failed', stderr: 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' }), true)
+  assert.equal(isTransientGhError(new Error('HTTP 503: Service Unavailable')), true)
+  assert.equal(isTransientGhError(new Error('upstream: gateway time-out')), true)
+  assert.equal(isTransientGhError(new Error('HTTP 404: Not Found')), false)
+  assert.equal(isTransientGhError(new Error('HTTP 500: Internal Server Error')), false)
+  assert.equal(isTransientGhError(new Error('HTTP 5040 nope')), false)
+  assert.equal(isTransientGhError(Object.assign(new Error(GATEWAY_TIMEOUT), { code: 'cancelled' })), false, 'a cancelled read is not retried')
+  assert.equal(isTransientGhError(null), false)
+  assert.deepEqual(TRANSIENT_RETRY_DELAYS_MS, [600, 1200], 'two short retries')
+})
+
+test('isReadOnlyGh: only reads run again, never a write that may have gone through', () => {
+  assert.equal(isReadOnlyGh(['pr', 'list', '--repo', 'o/r']), true)
+  assert.equal(isReadOnlyGh(['pr', 'view', '7']), true)
+  assert.equal(isReadOnlyGh(['pr', 'diff', '7']), true)
+  assert.equal(isReadOnlyGh(['run', 'view', '1', '--log-failed']), true)
+  assert.equal(isReadOnlyGh(['api', 'repos/o/r/pulls/7/files?per_page=100&page=1']), true)
+  assert.equal(isReadOnlyGh(['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'query($n: Int!) { x }' })), true)
+  assert.equal(isReadOnlyGh(['api', 'graphql', '--input', '-'], JSON.stringify({ query: '  mutation($id: ID!) { y }' })), false)
+  assert.equal(isReadOnlyGh(['pr', 'merge', '7', '--squash']), false)
+  assert.equal(isReadOnlyGh(['pr', 'comment', '7', '--body-file', '-']), false)
+  assert.equal(isReadOnlyGh(['api', '--method', 'DELETE', 'repos/o/r/pulls/comments/1']), false)
+  assert.equal(isReadOnlyGh(['api', 'repos/o/r/pulls/7/comments', '--input', '-']), false)
+})
+
+test('pr list retries a 504 and answers the full list (files and reviews) once GitHub recovers', async () => {
+  let failures = 1
+  const { runner, github } = ghProvider([[/^gh pr list /, () => (failures-- > 0 ? new Error(GATEWAY_TIMEOUT) : LIST_JSON)]])
+  const prs = await github.listPrs(DEMO_REF, 'open', { limit: 30 })
+  assert.equal(runner.calls.length, 2, 'one retry')
+  assert.deepEqual(runner.calls[1].args, runner.calls[0].args, 'the same full query')
+  assert.ok(runner.calls[1].args.includes(PR_LIST_FIELDS))
+  assert.equal(prs.length, 1)
+  assert.ok(prs[0].diffStats, 'the lines-by-kind breakdown')
+  assert.ok(prs[0].reviewers, 'the reviewers')
+})
+
+test('pr list still timing out after the retries falls back to the slim query, so the list loads', async () => {
+  const { runner, github } = ghProvider([
+    [/^gh pr list .*\bfiles\b/, new Error(GATEWAY_TIMEOUT)],
+    [/^gh pr list /, LIST_JSON]
+  ])
+  const prs = await github.listPrs(DEMO_REF, 'open', { limit: 30, search: 'fix' })
+  assert.equal(runner.calls.length, 4, 'the full query three times (two retries), then the slim one')
+  const slim = runner.calls[3].args
+  assert.deepEqual(slim, ['pr', 'list', '--repo', 'octo/demo', '--state', 'open', '--limit', '30', '--json', PR_LIST_SLIM_FIELDS, '--search', 'fix'])
+  const fields = PR_LIST_SLIM_FIELDS.split(',')
+  for (const heavy of ['files', 'changedFiles', 'latestReviews']) assert.ok(!fields.includes(heavy), `no ${heavy}`)
+  for (const kept of ['number', 'title', 'statusCheckRollup', 'mergeable', 'additions', 'deletions', 'reviewRequests']) assert.ok(fields.includes(kept), kept)
+  assert.equal(prs.length, 1)
+  assert.equal(prs[0].number, 7)
+  assert.equal(prs[0].additions > 0 || prs[0].deletions > 0, true, 'the plain size')
+  assert.equal(prs[0].checks.state, 'failure', 'checks still show')
+})
+
+test('pr list: a slim query that also fails reports that error; a 404 is neither retried nor slimmed', async () => {
+  const down = ghProvider([[/^gh pr list /, new Error(GATEWAY_TIMEOUT)]])
+  await assert.rejects(down.github.listPrs(DEMO_REF, 'open'), /HTTP 504/)
+  assert.equal(down.runner.calls.length, 6, 'three full and three slim attempts')
+  const missing = ghProvider([[/^gh pr list /, new Error('gh: Not Found (HTTP 404)')]])
+  await assert.rejects(missing.github.listPrs(DEMO_REF, 'open'), /HTTP 404/)
+  assert.equal(missing.runner.calls.length, 1)
+})
+
+test('a Batch Hub row (pr view and its GraphQL query) retries a 502/504; a merge never does', async () => {
+  let views = 1
+  let queries = 2
+  const { runner, github } = ghProvider([
+    [/^gh pr view 7 /, () => (views-- > 0 ? new Error('HTTP 502: Bad Gateway') : JSON.stringify(JSON.parse(LIST_JSON)[0]))],
+    [/^gh api graphql --input -$/, () => (queries-- > 0 ? new Error(GATEWAY_TIMEOUT) : JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: false }] }, files: { totalCount: 1, nodes: [{ path: 'src/a.ts', additions: 3, deletions: 1 }] } } } } }))],
+    [/^gh pr merge 7 /, new Error(GATEWAY_TIMEOUT)]
+  ])
+  const row = await github.summary(DEMO_REF, 7)
+  assert.equal(row.unresolvedThreads, 1)
+  assert.deepEqual(row.diffStats?.net, { files: 1, additions: 3, deletions: 1 })
+  assert.equal(runner.calls.filter((c) => c.args[0] === 'pr' && c.args[1] === 'view').length, 2)
+  assert.equal(runner.calls.filter((c) => c.args[1] === 'graphql').length, 3)
+  await assert.rejects(github.merge(DEMO_REF, 7, { method: 'squash' }), /HTTP 504/)
+  assert.equal(runner.calls.filter((c) => c.args[1] === 'merge').length, 1, 'a write runs once')
+})
+
+test('a cancelled read stops retrying', async () => {
+  const controller = new AbortController()
+  const { runner, github } = ghProvider([
+    [/^gh pr list /, () => {
+      controller.abort()
+      return new Error(GATEWAY_TIMEOUT)
+    }]
+  ])
+  await assert.rejects(github.listPrs(DEMO_REF, 'open', { signal: controller.signal }), /HTTP 504/)
+  assert.equal(runner.calls.length, 1)
 })
 
 test('prFileToWire maps renamed, added, removed, patch-less and CRLF files', () => {

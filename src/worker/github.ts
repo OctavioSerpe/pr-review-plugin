@@ -49,6 +49,52 @@ export const LIST_FIELDS = [
 /** `pr list` also reads each PR's files (first 100) for the lines-by-kind breakdown. */
 export const PR_LIST_FIELDS = `${LIST_FIELDS},files,changedFiles`
 
+/** `pr list` when GitHub's GraphQL keeps timing out on the full query: no files and no latest
+ *  reviews (the heavy parts), so the list still loads, with the plain size and no reviewers. */
+export const PR_LIST_SLIM_FIELDS = LIST_FIELDS.split(',')
+  .filter((f) => f !== 'latestReviews')
+  .join(',')
+
+/** The waits before each retry of a read that GitHub answered with a transient 502/503/504. */
+export const TRANSIENT_RETRY_DELAYS_MS = [600, 1200]
+
+/** GitHub (or its GraphQL) was briefly unavailable or slow: HTTP 502, 503, 504 or a gateway
+ *  timeout. Worth one or two quick retries of a read. */
+export function isTransientGhError(error: unknown): boolean {
+  const e = error as { message?: unknown; stderr?: unknown; code?: unknown } | null
+  if (!e || e.code === 'cancelled') return false
+  const text = `${typeof e.message === 'string' ? e.message : ''}\n${typeof e.stderr === 'string' ? e.stderr : ''}`
+  return /\bHTTP 50[234]\b|gateway time-?out|bad gateway|service unavailable/i.test(text)
+}
+
+/** Whether a `gh` call only reads, so running it again is harmless: `pr list/view/diff/checks`,
+ *  `run view`, a GraphQL query (not a mutation) and a plain `gh api` GET. */
+export function isReadOnlyGh(args: readonly string[], input?: string): boolean {
+  if (args[0] === 'pr') return ['list', 'view', 'diff', 'checks'].includes(args[1] ?? '')
+  if (args[0] === 'run') return args[1] === 'view'
+  if (args[0] !== 'api') return false
+  if (args.some((a) => a === '--method' || a === '-X' || a.startsWith('--method=') || a.startsWith('-X'))) return false
+  if (args.includes('graphql')) return !/^\s*mutation\b/.test(graphqlQueryOf(input))
+  return !args.some((a) => ['--input', '-f', '-F', '--field', '--raw-field'].includes(a))
+}
+
+function graphqlQueryOf(input: string | undefined): string {
+  if (!input) return ''
+  try {
+    const body = JSON.parse(input) as { query?: unknown }
+    return typeof body.query === 'string' ? body.query : ''
+  } catch {
+    return input
+  }
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (ms <= 0 || signal?.aborted) return resolve()
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+  })
+
 /** How many review conversations are still open, and the files' lines (first 100, for the
  *  implementation / tests / docs breakdown): one light query for a Batch Hub row. */
 export const ROW_EXTRAS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
@@ -327,6 +373,8 @@ export interface GitHubDeps {
   gh: () => Promise<string>
   /** Picks the login that sees each repository; without it, always the active one. */
   accounts?: GhAccounts
+  /** The waits before retrying a read GitHub answered with a 502/503/504 (tests pass zeros). */
+  retryDelaysMs?: readonly number[]
 }
 
 export class GitHub implements PullRequestProvider {
@@ -342,8 +390,20 @@ export class GitHub implements PullRequestProvider {
     const bin = await this.deps.gh()
     // No repository (the panel's viewer without a workspace): the active login.
     const env = ref.owner ? await this.deps.accounts?.env(ref) : undefined
-    const { stdout } = await this.deps.run(bin, args, env ? { ...options, env } : options)
-    return stdout
+    const opts = env ? { ...options, env } : options
+    // A read that GitHub answered with a transient 502/503/504 runs again after a short wait;
+    // a write never does (it may have gone through).
+    const delays = isReadOnlyGh(args, options?.input) ? (this.deps.retryDelaysMs ?? TRANSIENT_RETRY_DELAYS_MS) : []
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const { stdout } = await this.deps.run(bin, args, opts)
+        return stdout
+      } catch (error) {
+        if (attempt >= delays.length || options?.signal?.aborted || !isTransientGhError(error)) throw error
+        await sleep(delays[attempt]!, options?.signal)
+        if (options?.signal?.aborted) throw error
+      }
+    }
   }
 
   private async ghJson<T>(ref: RepoRef, args: string[], options?: RunOptions): Promise<T> {
@@ -407,7 +467,16 @@ export class GitHub implements PullRequestProvider {
     ]
     const search = (options.search ?? '').trim()
     if (search) args.push('--search', search)
-    const raw = await this.ghJson<RawPr[]>(ref, args, { signal: options.signal })
+    let raw: RawPr[]
+    try {
+      raw = await this.ghJson<RawPr[]>(ref, args, { signal: options.signal })
+    } catch (error) {
+      // Still a 502/503/504 after the retries: the lighter query (no files, no latest reviews)
+      // so the list loads, with the plain size, instead of leaving the user waiting.
+      if (!isTransientGhError(error) || options.signal?.aborted) throw error
+      const slim = args.map((a) => (a === PR_LIST_FIELDS ? PR_LIST_SLIM_FIELDS : a))
+      raw = await this.ghJson<RawPr[]>(ref, slim, { signal: options.signal })
+    }
     return raw.map((pr) => toSummary(pr))
   }
 
