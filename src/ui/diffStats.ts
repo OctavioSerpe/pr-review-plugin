@@ -57,6 +57,8 @@ export function diffStat(stats: DiffStats | null | undefined, fallback: { additi
   if (stats && stats.total.files > 0) {
     el.tabIndex = 0
     el.setAttribute('aria-label', ariaText(stats, head))
+    // The card is the tooltip: no native one from a row's `title` on top of it.
+    el.title = ''
     attachCard(el, stats)
   }
   return el

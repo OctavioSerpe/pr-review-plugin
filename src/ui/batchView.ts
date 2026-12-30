@@ -1016,12 +1016,22 @@ export class BatchView {
         'div',
         { class: 'bh-text' },
         h('div', { class: 'bh-title-text ellipsis', title: pr.title }, pr.title),
-        h('div', { class: 'bh-meta' }, avatar(pr.author, 14), h('span', null, pr.author), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted', title: pr.updatedAt }, relTime(pr.updatedAt)))
+        h(
+          'div',
+          { class: 'bh-meta' },
+          avatar(pr.author, 14),
+          h('span', { class: 'bh-author ellipsis' }, pr.author),
+          h('span', { class: 'muted' }, '·'),
+          h('span', { class: 'muted bh-when', title: pr.updatedAt }, relTime(pr.updatedAt)),
+          // A narrow hub has no room for the stat at the end of the row: it moves here, where the
+          // hover buttons never cover it (and keeps its breakdown card).
+          h('span', { class: 'bh-meta-stat' }, h('span', { class: 'muted' }, '·'), diffStat(pr.diffStats, pr))
+        )
       ),
       // An open PR needs no state badge: the row icon already shows it.
       h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, ...statusBadges(pr).map((el) => tag(el, 'bh-review'))),
-      diffStat(pr.diffStats, pr),
-      this.actions(p)
+      // The hover buttons float just left of the stat, so the stat (and its card) stays reachable.
+      h('div', { class: 'bh-end' }, diffStat(pr.diffStats, pr), this.actions(p))
     )
   }
 }

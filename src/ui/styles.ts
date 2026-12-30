@@ -1260,7 +1260,7 @@ button.bh-title:hover { background: var(--surface-2); }
 .bh-repos { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .bh-search { flex: 0 1 260px; }
 .bh-search .input { height: 28px; }
-.repo-chip { --rc: hsl(var(--rh, 220) 55% 42%); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font-family: var(--mono); font-size: 11px; font-weight: 500; white-space: nowrap; flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--rc); background: color-mix(in srgb, var(--rc) 11%, var(--bg)); border: 1px solid color-mix(in srgb, var(--rc) 22%, transparent); }
+.repo-chip { --rc: hsl(var(--rh, 220) 55% 42%); display: inline-block; vertical-align: middle; text-align: left; line-height: 18px; height: 20px; padding: 0 7px; border-radius: 5px; font-family: var(--mono); font-size: 11px; font-weight: 500; white-space: nowrap; flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--rc); background: color-mix(in srgb, var(--rc) 11%, var(--bg)); border: 1px solid color-mix(in srgb, var(--rc) 22%, transparent); }
 :root[data-theme="dark"] .repo-chip { --rc: hsl(var(--rh, 220) 70% 70%); }
 button.repo-chip { cursor: pointer; }
 button.repo-chip:hover { border-color: color-mix(in srgb, var(--rc) 45%, transparent); }
@@ -1274,25 +1274,45 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bh-row.loading, .bh-row.error { cursor: default; }
 .bh-row.error { background: color-mix(in srgb, var(--red) 4%, var(--bg)); }
 .bh-num { font-size: 11.5px; color: var(--muted-fg); flex: none; width: 42px; }
-.bh-row > .repo-chip { width: 96px; justify-content: center; }
+/* A block box (not flex) so a long name ends in an ellipsis on the right, never clipped on both sides. */
+.bh-row > .repo-chip { width: 96px; display: block; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bh-row.error .bh-title-text { font-weight: 450; }
 .bh-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bh-text .skeleton { margin: 3px 0; }
 .bh-title-text { font-weight: 520; }
 .bh-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted-fg); min-width: 0; white-space: nowrap; overflow: hidden; }
 .bh-meta .avatar { font-size: 8px; }
+.bh-author { min-width: 0; flex: 0 1 auto; }
+.bh-when { flex: none; }
+.bh-meta-stat { display: none; align-items: center; gap: 5px; flex: none; }
+.bh-meta-stat .stat { font-size: 11px; }
+.bh-end { position: relative; display: flex; align-items: center; flex: none; }
 .bh-badges { display: flex; align-items: center; gap: 4px; flex: none; }
 .bh-sk-dot { width: 15px; height: 15px; border-radius: 50%; margin: 0; flex: none; }
-/* Row actions float over the right end on hover, so they take no width from the title. */
+/* Row actions float on hover, so they take no width from the title: just left of the stat
+   (which stays reachable, with its card), or over the title's end when the stat is in the meta line. */
+.bh-end > .bh-actions { right: calc(100% + 4px); }
 .bh-actions { display: flex; gap: 1px; flex: none; opacity: 0; pointer-events: none; transition: opacity .1s; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); padding: 2px 2px 2px 18px; background: linear-gradient(to right, transparent, var(--surface) 16px); }
 .bh-row:hover .bh-actions, .bh-row:focus-within .bh-actions { opacity: 1; pointer-events: auto; }
 .bh-row.error .bh-actions, .bh-row.loading .bh-actions { position: static; transform: none; padding: 0; background: none; opacity: 1; pointer-events: auto; }
 .bh-row.loading .bh-actions { opacity: 0; pointer-events: none; }
 .bh-row.loading:hover .bh-actions, .bh-row.loading:focus-within .bh-actions { opacity: 1; pointer-events: auto; }
 .bh-remove:hover { color: var(--red); }
-.prv.compact .bh-row .stat { display: none; }
-/* As the list narrows, drop the stat first, then the state badge (the row icon shows it). */
-@container (max-width: 860px) { .bh-row .stat { display: none; } }
+/* A narrow list moves the stat from the end of the row to the meta line (never dropped), and the
+   hover buttons sit on the title line so they cover neither; then the state badge goes (the row icon
+   shows it). */
+.prv.compact .bh-end > .stat { display: none; }
+.prv.compact .bh-meta-stat { display: inline-flex; }
+.prv.compact .bh-end { position: static; }
+.prv.compact .bh-end > .bh-actions { right: 8px; top: 3px; transform: none; }
+.prv.compact .bh-row:is(:hover, :focus-within) .bh-badges { visibility: hidden; }
+@container (max-width: 860px) {
+  .bh-end > .stat { display: none; }
+  .bh-meta-stat { display: inline-flex; }
+  .bh-end { position: static; }
+  .bh-end > .bh-actions { right: 8px; top: 3px; transform: none; }
+  .bh-row:not(.error):not(.loading):is(:hover, :focus-within) .bh-badges { visibility: hidden; }
+}
 @container (max-width: 760px) { .bh-state { display: none; } }
 /* Narrow hub: the badges keep their icon, colour and who; the words go to the tooltip. */
 @container (max-width: 640px) { .bh-row .badge-who { max-width: 72px; } }
