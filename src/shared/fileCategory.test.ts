@@ -35,6 +35,41 @@ test('lockfiles, snapshots and generated files are dependencies & generated', ()
   })
 })
 
+test('an ORM\'s generated migration metadata is dependencies & generated; the migrations stay implementation', () => {
+  expect({
+    'migrations/meta/0095_snapshot.json': 'dependencies',
+    'apps/api/src/db/migrations/meta/_journal.json': 'dependencies',
+    'drizzle/meta/0001_snapshot.json': 'dependencies',
+    'drizzle/meta/notes.json': 'dependencies',
+    'server/drizzle/0007_snapshot.json': 'dependencies',
+    'prisma/migrations/migration_lock.toml': 'dependencies',
+    'packages/db/prisma/generated/client/index.d.ts': 'dependencies',
+    'src/graphql/__generated__/types.ts': 'dependencies',
+    'db/schema.rb': 'dependencies',
+    'api/db/structure.sql': 'dependencies',
+    // The real migrations (a few lines each) are still the ones to review.
+    'migrations/0095_add_absence_message.sql': 'implementation',
+    'drizzle/0095_add_absence_message.sql': 'implementation',
+    'prisma/migrations/20261230_init/migration.sql': 'implementation',
+    'db/migrate/20261230_add_users.rb': 'implementation',
+    'prisma/schema.prisma': 'implementation',
+    'src/db/schema.ts': 'implementation',
+    'app/models/schema.rb': 'implementation',
+    'src/meta/snapshot.ts': 'implementation'
+  })
+})
+
+test('a PR with a huge Drizzle snapshot counts only its migration as implementation', () => {
+  const stats = summarizeDiffCategories([
+    { path: 'migrations/0095_add_absence.sql', additions: 18, deletions: 0 },
+    { path: 'migrations/meta/0095_snapshot.json', additions: 31763, deletions: 0 },
+    { path: 'migrations/meta/_journal.json', additions: 7, deletions: 0 },
+    { path: 'src/absence.ts', additions: 120, deletions: 30 }
+  ])
+  assert.deepEqual(stats.net, { files: 2, additions: 138, deletions: 30 })
+  assert.deepEqual(stats.byCategory.dependencies, { files: 2, additions: 31770, deletions: 0 })
+})
+
 test('test files and test folders are tests (even when they are also config-looking)', () => {
   expect({
     'src/ui/review.test.ts': 'tests',

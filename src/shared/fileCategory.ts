@@ -63,6 +63,19 @@ const LOCKFILES = new Set([
 ])
 const GENERATED_RE = /\.(lockb?|snap)$|\.gen\.[cm]?[jt]sx?$|\.generated\.[^/]+$|\.min\.(c|m)?(js|css)$|\.(js|mjs|cjs|css)\.map$|\.pb\.go$|_pb2(_grpc)?\.pyi?$|\.g\.dart$|\.freezed\.dart$/
 const GENERATED_DIRS = new Set(['dist', 'build', '__snapshots__', 'node_modules', 'vendor', '__generated__'])
+/** What an ORM writes beside its migrations: Drizzle's `0095_snapshot.json` and `_journal.json`,
+ *  Prisma's `migration_lock.toml`. The migrations themselves (`.sql`) stay implementation. */
+const ORM_GENERATED_BASE_RE = /_snapshot\.json$|^_journal\.json$|^migration_lock\.toml$/
+/** A dump of the whole schema that Rails rewrites on every migration. */
+const SCHEMA_DUMP_RE = /^(schema\.rb|structure\.sql)$/
+
+/** `migrations/meta/`, `drizzle/meta/` (an ORM's snapshots), `prisma/generated/` (its client) and
+ *  Rails' `db/schema.rb` / `db/structure.sql`. */
+function isOrmGenerated(dirs: readonly string[], lower: string): boolean {
+  if (ORM_GENERATED_BASE_RE.test(lower)) return true
+  if (SCHEMA_DUMP_RE.test(lower) && dirs[dirs.length - 1] === 'db') return true
+  return dirs.some((d, i) => i > 0 && ((d === 'meta' && (dirs[i - 1] === 'migrations' || dirs[i - 1] === 'drizzle')) || (d === 'generated' && dirs[i - 1] === 'prisma')))
+}
 
 const TEST_BASE_RE = /\.(test|spec|e2e|stories)\.[^/]+$|_(test|spec)\.[^./]+$|^test_[^/]+\.[^./]+$/
 const TEST_CLASS_RE = /[a-z0-9](Test|Tests|Spec|IT)\.(java|kt|kts|swift|cs|scala|groovy|m|mm)$/
@@ -106,7 +119,7 @@ function parts(path: string): { dirs: string[]; base: string; lower: string } {
 export function fileCategory(path: string): FileCategory {
   const { dirs, base, lower } = parts(path)
   if (!lower) return 'implementation'
-  if (LOCKFILES.has(lower) || GENERATED_RE.test(lower) || dirs.some((d) => GENERATED_DIRS.has(d))) return 'dependencies'
+  if (LOCKFILES.has(lower) || GENERATED_RE.test(lower) || dirs.some((d) => GENERATED_DIRS.has(d)) || isOrmGenerated(dirs, lower)) return 'dependencies'
   if (TEST_BASE_RE.test(lower) || TEST_CLASS_RE.test(base) || dirs.some((d) => TEST_DIRS.has(d))) return 'tests'
   const configTxt = CONFIG_TXT_RE.test(lower)
   if (!configTxt && (DOC_EXT_RE.test(lower) || DOC_BASE_RE.test(lower) || dirs.some((d) => DOC_DIRS.has(d)))) return 'docs'
