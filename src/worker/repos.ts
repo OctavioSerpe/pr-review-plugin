@@ -1,4 +1,5 @@
 // Which GitHub repo each Orca workspace and project points at, from `git remote get-url`.
+import { stat } from 'node:fs/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentWorkspace, RepoContext, RepoOption, WorkspaceInfo } from '../protocol.ts'
 import { parseRepoSlug, repoSlug, sameRepo, type RepoRef } from '../shared/keys.ts'
@@ -27,6 +28,18 @@ export function isLocal(row: { hostId: string | null; path: string }): boolean {
   const host = row.hostId
   if (host != null && host !== 'local') return false
   return /^\/(?!\/)/.test(row.path) || /^[a-z]:[\\/]/i.test(row.path) || wslPath(row.path) !== null
+}
+
+/** True when `dir` is a folder on this computer. A workspace `workspace.list` does not list (one
+ *  on a paired remote Orca server, say) is only treated as local when its folder is really here:
+ *  `/home/<user>/project` from a Linux server is not a folder on a Mac. */
+export async function isLocalDir(dir: string): Promise<boolean> {
+  if (!isLocal({ hostId: 'local', path: dir })) return false
+  try {
+    return (await stat(dir)).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /** Finds the `workspace.list` row for the id `workspace.readContext` gives. Orca ids look like
@@ -143,10 +156,11 @@ export class Repos {
     const list = rows ?? (await this.listWorkspaces())
     const match = matchWorkspace(list, context)
     if (match) return match
-    // Orca ids carry the path after `::`; use it even when the list misses the row.
+    // Orca ids carry the path after `::`. A workspace the list misses may be on a paired remote
+    // server, so its path only counts when it is a folder on this computer.
     const id = context.workspaceId ?? ''
     const sep = id.indexOf('::')
-    if (sep >= 0 && isLocal({ hostId: 'local', path: id.slice(sep + 2) })) {
+    if (sep >= 0 && (await isLocalDir(id.slice(sep + 2)))) {
       return {
         id,
         kind: 'worktree',
@@ -275,8 +289,9 @@ export class Repos {
   async pathOf(workspaceId: string): Promise<string | null> {
     const row = (await this.listWorkspaces()).find((r) => r.id === workspaceId)
     if (row) return isLocal(row) ? row.path : null
+    // Not listed: only a folder that is really on this computer (never a remote server's path).
     const sep = workspaceId.indexOf('::')
     const tail = sep >= 0 ? workspaceId.slice(sep + 2) : ''
-    return isLocal({ hostId: 'local', path: tail }) ? tail : null
+    return tail && (await isLocalDir(tail)) ? tail : null
   }
 }

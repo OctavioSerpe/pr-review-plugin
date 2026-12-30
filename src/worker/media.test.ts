@@ -11,6 +11,8 @@ import {
   MediaError,
   mimeForPath,
   parseImageUrl,
+  RAW_ACCEPT,
+  repoFileUrl,
   type ImageResponse,
   type Transport
 } from './media.ts'
@@ -154,14 +156,15 @@ test('the GitHub token goes to github.com but never follows a redirect to anothe
 test('no token for other hosts, plain http, or a redirect back to GitHub', async () => {
   const other = 'https://images.example.com/a.png'
   const plain = 'http://github.com/a.png'
-  const bounce = 'https://raw.githubusercontent.com/acme/app/main/a.png'
+  // Not a repository file link (those go to the contents API first; see below).
+  const bounce = 'https://user-images.githubusercontent.com/1/a.png'
   const back = 'https://github.com/acme/app/raw/main/a.png'
   const ok = () => reply(200, { 'content-type': 'image/png' }, [PNG])
   const { transport, hops } = fake({
     [other]: ok,
     [plain]: ok,
     [bounce]: () => reply(301, { location: '/x.png' }),
-    'https://raw.githubusercontent.com/x.png': () => reply(307, { location: back }),
+    'https://user-images.githubusercontent.com/x.png': () => reply(307, { location: back }),
     [back]: ok
   })
   const media = new Media({ transport, lookup: publicLookup, token: async () => 'gho_secret' })
@@ -174,7 +177,7 @@ test('no token for other hosts, plain http, or a redirect back to GitHub', async
       [other, null],
       [plain, null],
       [bounce, 'Bearer gho_secret'],
-      ['https://raw.githubusercontent.com/x.png', 'Bearer gho_secret'],
+      ['https://user-images.githubusercontent.com/x.png', 'Bearer gho_secret'],
       [back, null]
     ]
   )
@@ -303,4 +306,99 @@ test('an attachment the first token cannot see is retried with the other logins,
   assert.deepEqual(hops, ['Bearer work', 'Bearer client', 'Bearer personal'])
   await assert.rejects(media.fetchImage(other), (e: unknown) => e instanceof MediaError && e.code === 'not_found')
   assert.deepEqual(hops.slice(3), [undefined])
+})
+
+// ------------------------------------------------------------------ files of private repositories
+
+const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+const SHA = '0123456789abcdef0123456789abcdef01234567'
+
+test('repoFileUrl reads blob ?raw=true, /raw/ and raw.githubusercontent.com links, and nothing else', () => {
+  const at = (u: string) => repoFileUrl(new URL(u))
+  assert.deepEqual(at(`https://github.com/acme/app/blob/${SHA}/docs/screens/1-lista.jpg?raw=true`), { owner: 'acme', repo: 'app', ref: SHA, path: 'docs/screens/1-lista.jpg' })
+  assert.deepEqual(at('https://github.com/acme/app/raw/main/img/a%20b.png'), { owner: 'acme', repo: 'app', ref: 'main', path: 'img/a%20b.png' })
+  assert.deepEqual(at(`https://raw.githubusercontent.com/acme/app/${SHA}/x.png`), { owner: 'acme', repo: 'app', ref: SHA, path: 'x.png' })
+  assert.deepEqual(at('https://raw.githubusercontent.com/acme/app/refs/heads/main/x.png'), { owner: 'acme', repo: 'app', ref: 'main', path: 'x.png' })
+  assert.equal(at('https://github.com/acme/app/pull/3'), null)
+  assert.equal(at('https://github.com/user-attachments/assets/abc'), null)
+  assert.equal(at('https://github.com/acme/app/blob/main'), null)
+  assert.equal(at('http://github.com/acme/app/blob/main/x.png'), null)
+  assert.equal(at('https://github.com/acme/app/blob/main/%2E%2E/x.png'), null)
+  assert.equal(at('https://images.example.com/acme/app/blob/main/x.png'), null)
+})
+
+test('a private repo file (blob ?raw=true) is read from the contents API as the repo login, typed by its name', async () => {
+  const url = `https://github.com/acme/app/blob/${SHA}/docs/screens/1-lista.jpg?raw=true`
+  const api = `https://api.github.com/repos/acme/app/contents/docs/screens/1-lista.jpg?ref=${SHA}`
+  const { transport, hops } = fake({ [api]: () => reply(200, { 'content-type': 'application/octet-stream' }, [JPG]) })
+  const asked: string[] = []
+  const media = new Media({
+    transport,
+    lookup: publicLookup,
+    token: async () => 'active',
+    repoToken: async (owner, repo) => {
+      asked.push(`${owner}/${repo}`)
+      return 'repo-login'
+    }
+  })
+  const out = await media.fetchImage(url)
+  assert.equal(out.mime, 'image/jpeg')
+  assert.ok(out.dataUrl?.startsWith('data:image/jpeg;base64,'))
+  assert.deepEqual(asked, ['acme/app'])
+  assert.equal(hops.length, 1)
+  assert.equal(hops[0].headers.Authorization, 'Bearer repo-login')
+  assert.equal(hops[0].headers.Accept, RAW_ACCEPT)
+  // Cached under the link the frame asked for.
+  await media.fetchImage(url)
+  assert.equal(hops.length, 1)
+})
+
+test('/raw/<ref>/ and raw.githubusercontent.com links go through the contents API too (raw+json typed by .png)', async () => {
+  const api = 'https://api.github.com/repos/acme/app/contents/img/a.png?ref=feat'
+  const { transport, hops } = fake({ [api]: () => reply(200, { 'content-type': 'application/vnd.github.raw+json' }, [PNG]) })
+  const media = new Media({ transport, lookup: publicLookup, token: async () => 'active' })
+  assert.equal((await media.fetchImage('https://github.com/acme/app/raw/feat/img/a.png')).mime, 'image/png')
+  assert.equal((await media.fetchImage('https://raw.githubusercontent.com/acme/app/feat/img/a.png')).mime, 'image/png')
+  // No repo login known: the active token.
+  assert.deepEqual(hops.map((h) => h.headers.Authorization), ['Bearer active', 'Bearer active'])
+})
+
+test('a repo file the repo login cannot see is retried with the other logins, then the web URL', async () => {
+  const url = `https://github.com/acme/app/blob/${SHA}/a.jpg?raw=true`
+  const api = `https://api.github.com/repos/acme/app/contents/a.jpg?ref=${SHA}`
+  const tried: string[] = []
+  const transport: Transport = async (at, headers) => {
+    tried.push(`${at.hostname} ${headers.Authorization ?? '-'}`)
+    if (at.href === api && headers.Authorization === 'Bearer personal') return reply(200, { 'content-type': 'application/octet-stream' }, [JPG])
+    return reply(404, {})
+  }
+  const media = new Media({ transport, lookup: publicLookup, token: async () => 'work', otherTokens: async () => ['work', 'personal'], repoToken: async () => 'work' })
+  assert.equal((await media.fetchImage(url)).mime, 'image/jpeg')
+  // The repo login once (not again from the list), then the next one.
+  assert.deepEqual(tried, ['api.github.com Bearer work', 'api.github.com Bearer personal'])
+
+  // Nobody sees it: the web link is tried last, and the API's 404 is what the frame hears.
+  const nobody = new Media({ transport: async (at, headers) => (tried.push(`${at.hostname} ${headers.Authorization ?? '-'}`), reply(404, {})), lookup: publicLookup, token: async () => 'work' })
+  tried.length = 0
+  await assert.rejects(nobody.fetchImage(`https://github.com/acme/app/raw/main/b.png`), code('not_found'))
+  assert.deepEqual(tried, ['api.github.com Bearer work', 'github.com Bearer work'])
+})
+
+test('a repo file over the size cap answers tooLarge (not a load error), and the token never follows a redirect', async () => {
+  const api = `https://api.github.com/repos/acme/app/contents/big.png?ref=${SHA}`
+  const signed = 'https://objects.githubusercontent.com/x/big.png?sig=1'
+  const { transport, hops } = fake({
+    [api]: () => reply(302, { location: signed }),
+    [signed]: () => reply(200, { 'content-type': 'application/octet-stream', 'content-length': '5000000' })
+  })
+  const media = new Media({ transport, lookup: publicLookup, token: async () => 'active', maxBytes: 1000 })
+  const out = await media.fetchImage(`https://github.com/acme/app/blob/${SHA}/big.png?raw=true`)
+  assert.deepEqual(out, { tooLarge: true, sizeBytes: 5_000_000 })
+  assert.equal(hops[0].headers.Authorization, 'Bearer active')
+  assert.equal(hops[1].headers.Authorization, undefined)
+  assert.notEqual(hops[1].headers.Accept, RAW_ACCEPT)
+  // A non-image file stays refused: no type from the name.
+  const { transport: t2 } = fake({ [`https://api.github.com/repos/acme/app/contents/notes.txt?ref=main`]: () => reply(200, { 'content-type': 'application/octet-stream' }, [PNG]), 'https://github.com/acme/app/raw/main/notes.txt': () => reply(200, { 'content-type': 'text/plain' }, [PNG]) })
+  const m2 = new Media({ transport: t2, lookup: publicLookup })
+  await assert.rejects(m2.fetchImage('https://github.com/acme/app/raw/main/notes.txt'), code('action_failed'))
 })

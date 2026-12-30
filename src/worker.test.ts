@@ -13,6 +13,10 @@ import { UPLOAD_CHUNK_SIZE } from './shared/attach.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, PR_LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
+import { isDiffTooLarge, PR_FILES_MAX_PAGES, PR_FILES_PER_PAGE, prFileToWire } from './worker/github.ts'
+import { assertWorkspaceDir, writePointer } from './worker/pointer.ts'
+import { isLocalDir } from './worker/repos.ts'
+import { listOpenInput } from './ui/prList.ts'
 
 type Call = { file: string; args: string[]; input?: string; cwd?: string; env?: Record<string, string> }
 type Reply = string | Error | ((call: Call) => string | Error)
@@ -2491,5 +2495,236 @@ test('batch.load rows come from the cache across groups and report the oldest ca
   const forced = await mounted.request('batch.load', { id: 'g2', prs, force: true })
   assert.ok(w.runner.calls.length > calls, 'force reads GitHub')
   assert.equal(forced.cachedAt, 100)
+  await mounted.deactivate()
+})
+
+// ------------------------------------------------------------------ issue #5: paired remote workspaces
+
+/** Orca whose active workspace is on a paired remote server: `workspace.list` (local) does not
+ *  list it, and its path is a Linux home folder that is not on this computer. */
+function remoteFocusHost(options: { demoDir?: string; withOther?: boolean; settings?: Record<string, string> } = {}) {
+  const rows: Record<string, unknown>[] = []
+  if (options.withOther !== false) rows.push({ id: 'repo-2::/Users/me/code/other', kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: '/Users/me/code/other', branch: 'main', hostId: 'local' })
+  if (options.demoDir) rows.push({ id: `repo-1::${options.demoDir}`, kind: 'worktree', name: 'demo', project: 'demo', projectId: 'p1', path: options.demoDir, branch: 'refs/heads/feat', hostId: 'local' })
+  return mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'srv-repo::/home/nobody-prr-test/project', branch: 'feat', displayName: 'project', terminals: [] },
+      'workspace.list': { workspaces: rows, truncated: false },
+      'workspace.open': { opened: true },
+      'editor.open': { opened: true },
+      'statusBar.update': { ok: true }
+    },
+    ...(options.settings ? { settings: options.settings } : {})
+  })
+}
+
+test('isLocalDir: a path counts as local only when it is a folder on this computer', async () => {
+  assert.equal(await isLocalDir('/home/nobody-prr-test/project'), false)
+  assert.equal(await isLocalDir('relative/path'), false)
+  assert.equal(await isLocalDir(''), false)
+  await withDir(async (dir) => {
+    assert.equal(await isLocalDir(dir), true)
+    await writeFile(path.join(dir, 'f.txt'), 'x')
+    assert.equal(await isLocalDir(path.join(dir, 'f.txt')), false, 'a file is not a workspace folder')
+  })
+})
+
+test('an unlisted remote workspace (/home/...) is never local: the tab goes to the PR repo workspace, with no mkdir', () =>
+  withDir(async (dir) => {
+    const w = worker(quickRoutes(dir), { host: remoteFocusHost({ demoDir: dir }) })
+    const mounted = await w.mount()
+    // A list click with the default openLocation (`current`): the active workspace is remote.
+    const out = await mounted.request('pr.openEditor', listOpenInput(REPO, 7))
+    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' }])
+    assert.equal(await isLocalDir('/home/nobody-prr-test'), false, 'nothing was created for the remote path')
+    // The panel's context has no local workspace to show.
+    const ctx = await mounted.request('repo.context')
+    assert.equal(ctx.workspace, null)
+    assert.equal(ctx.current, null)
+    // Opening a file in it is refused like any non-local workspace.
+    await assert.rejects(mounted.request('code.open', { workspaceId: 'srv-repo::/home/nobody-prr-test/project', path: 'a.ts' }), hasCode('not_found'))
+    await mounted.deactivate()
+  }))
+
+test('an unlisted remote workspace falls back to the first local workspace, or to inline when there is none', async () => {
+  await withDir(async (otherDir) => {
+    // No workspace of octo/demo: the first local one (acme/other) gets the tab.
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: 'srv-repo::/home/nobody-prr-test/project', branch: 'feat', displayName: 'project', terminals: [] },
+        'workspace.list': { workspaces: [{ id: `repo-2::${otherDir}`, kind: 'worktree', name: 'other', project: 'other', projectId: 'p2', path: otherDir, branch: 'main', hostId: 'local' }], truncated: false },
+        'workspace.open': { opened: true },
+        'editor.open': { opened: true }
+      }
+    })
+    const w = worker(quickRoutes('/nowhere', otherDir), { host })
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', listOpenInput(REPO, 7))
+    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-2::${otherDir}` })
+    await mounted.deactivate()
+  })
+  // Only the remote workspace: no ENOTSUP, the panel shows the PR inline (`noWorkspace`).
+  const w = worker([], { host: remoteFocusHost({ withOther: false }) })
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.openEditor', listOpenInput(REPO, 7))
+  assert.equal(out.opened, false)
+  assert.equal(out.noWorkspace, true)
+  assert.ok(!/ENOTSUP|mkdir/.test(String(out.reason)))
+  assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+  await mounted.deactivate()
+})
+
+test('an unlisted workspace whose folder is on this computer still counts as local', () =>
+  withDir(async (dir) => {
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: `repo-1::${dir}`, branch: 'feat', displayName: 'demo', terminals: [] },
+        'workspace.list': { workspaces: [], truncated: false },
+        'editor.open': { opened: true }
+      }
+    })
+    const w = worker(quickRoutes(dir), { host })
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
+    await mounted.deactivate()
+  }))
+
+test('writePointer refuses a workspace folder that is not on this computer, before any mkdir', async () => {
+  const run = async () => ({ stdout: '', stderr: '' })
+  await assert.rejects(assertWorkspaceDir('/home/nobody-prr-test/project'), (error: unknown) => (error as Error).name === 'CommandError' && /\/home\/nobody-prr-test\/project/.test((error as Error).message))
+  await assert.rejects(
+    writePointer({ run, git: null, workspacePath: '/home/nobody-prr-test/project', ref: { host: 'github.com', owner: 'octo', repo: 'demo' }, number: 7 }),
+    (error: unknown) => !/ENOTSUP|EACCES/.test((error as Error).message)
+  )
+  assert.equal(await isLocalDir('/home/nobody-prr-test'), false)
+})
+
+test('a list click follows openLocation: "repo" goes to the PR repo workspace, "current" stays in the active one', () =>
+  withDir(async (dir) => withDir(async (otherDir) => {
+    assert.deepEqual(listOpenInput('octo/demo', 7, 'T', 'https://github.com/octo/demo/pull/7'), { repo: 'octo/demo', number: 7, prefer: 'repo', title: 'T', url: 'https://github.com/octo/demo/pull/7' })
+    assert.deepEqual(listOpenInput('octo/demo', 7), { repo: 'octo/demo', number: 7, prefer: 'repo' })
+    // The active workspace is acme/other.
+    const toRepo = worker(quickRoutes(dir, otherDir), { host: quickHost({ demoDir: dir, otherDir, settings: { openLocation: 'repo' } }) })
+    const m1 = await toRepo.mount()
+    assert.equal((await m1.request('pr.openEditor', listOpenInput(REPO, 7))).workspaceId, `repo-1::${dir}`)
+    await m1.deactivate()
+    const stay = worker(quickRoutes(dir, otherDir), { host: quickHost({ demoDir: dir, otherDir, settings: { openLocation: 'current' } }) })
+    const m2 = await stay.mount()
+    assert.equal((await m2.request('pr.openEditor', listOpenInput(REPO, 7))).workspaceId, `repo-2::${otherDir}`)
+    await m2.deactivate()
+  })))
+
+// ------------------------------------------------------------------ issue #2: PRs over 300 files
+
+const TOO_LARGE = 'could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using \'List pull requests files\' API or locally cloning the repository instead.\nPullRequest.diff too_large'
+
+/** 330 files like kubernetes/kubernetes#142746: the first ones cover every shape GitHub sends. */
+function prFilesFixture(total = 330): Record<string, unknown>[] {
+  const special: Record<string, unknown>[] = [
+    { filename: 'src/new-name.ts', previous_filename: 'src/old-name.ts', status: 'renamed', additions: 1, deletions: 1, patch: '@@ -1,2 +1,2 @@\n a\n-b\n+c' },
+    { filename: 'src/added.ts', status: 'added', additions: 2, deletions: 0, patch: '@@ -0,0 +1,2 @@\n+x\n+y' },
+    { filename: 'src/removed.ts', status: 'removed', additions: 0, deletions: 1, patch: '@@ -1 +0,0 @@\n-gone' },
+    { filename: 'vendor/huge.json', status: 'modified', additions: 12000, deletions: 9000 },
+    { filename: 'assets/logo.png', status: 'modified', additions: 0, deletions: 0 },
+    { filename: 'docs/moved.md', previous_filename: 'docs/was.md', status: 'renamed', additions: 0, deletions: 0 },
+    { filename: 'src/crlf.ts', status: 'changed', additions: 1, deletions: 0, patch: '@@ -1 +1,2 @@\r\n a\r\n+b' }
+  ]
+  const rest = Array.from({ length: total - special.length }, (_, i) => ({ filename: `pkg/f${i}.go`, status: 'modified', additions: 1, deletions: 1, patch: `@@ -1 +1 @@\n-old${i}\n+new${i}` }))
+  return [...special, ...rest]
+}
+
+function filesRoute(all: Record<string, unknown>[], onlyToken?: string): [RegExp, Reply] {
+  return [
+    /^gh api repos\/octo\/demo\/pulls\/7\/files\?per_page=100&page=\d+$/,
+    (call: Call) => {
+      if (onlyToken && call.env?.GH_TOKEN !== onlyToken) return new Error('gh: Not Found (HTTP 404)')
+      const page = Number(/page=(\d+)$/.exec(call.args[call.args.length - 1])?.[1])
+      return JSON.stringify(all.slice((page - 1) * PR_FILES_PER_PAGE, page * PR_FILES_PER_PAGE))
+    }
+  ]
+}
+
+test('isDiffTooLarge spots gh pr diff refusing a PR over 300 files, and nothing else', () => {
+  assert.equal(isDiffTooLarge(new Error(TOO_LARGE)), true)
+  assert.equal(isDiffTooLarge({ message: 'gh failed', stderr: 'HTTP 406: Sorry, the diff exceeded the maximum number of files (300).' }), true)
+  assert.equal(isDiffTooLarge(new Error('PullRequest.diff too_large')), true)
+  assert.equal(isDiffTooLarge(new Error('HTTP 404: Not Found')), false)
+  assert.equal(isDiffTooLarge(new Error('HTTP 4060 nope')), false)
+  assert.equal(isDiffTooLarge(null), false)
+})
+
+test('prFileToWire maps renamed, added, removed, patch-less and CRLF files', () => {
+  const [renamed, added, removed, huge, png, moved, crlf] = prFilesFixture(7).map((f) => prFileToWire(f))
+  assert.deepEqual(renamed, { path: 'src/new-name.ts', oldPath: 'src/old-name.ts', status: 'renamed', binary: false, additions: 1, deletions: 1, patch: '@@ -1,2 +1,2 @@\n a\n-b\n+c' })
+  assert.deepEqual(added, { path: 'src/added.ts', oldPath: 'src/added.ts', status: 'added', binary: false, additions: 2, deletions: 0, patch: '@@ -0,0 +1,2 @@\n+x\n+y' })
+  assert.deepEqual(removed, { path: 'src/removed.ts', oldPath: 'src/removed.ts', status: 'deleted', binary: false, additions: 0, deletions: 1, patch: '@@ -1 +0,0 @@\n-gone' })
+  // GitHub left the patch out (too large, or binary): listed with its counts, marked omitted.
+  assert.deepEqual(huge, { path: 'vendor/huge.json', oldPath: 'vendor/huge.json', status: 'modified', binary: false, additions: 12000, deletions: 9000, patch: '', omitted: true })
+  assert.equal(png?.omitted, true)
+  // A pure rename has no patch and nothing is missing.
+  assert.deepEqual(moved, { path: 'docs/moved.md', oldPath: 'docs/was.md', status: 'renamed', binary: false, additions: 0, deletions: 0, patch: '' })
+  assert.deepEqual([crlf?.status, crlf?.patch], ['modified', '@@ -1 +1,2 @@\n a\n+b'])
+  assert.equal(prFileToWire({ status: 'added' }), null)
+})
+
+test('pr.diff of a PR over 300 files falls back to the paginated files API, as the login that sees the repo', async () => {
+  const all = prFilesFixture(330)
+  const w = worker([
+    [/^gh auth status --hostname github\.com --json hosts$/, JSON.stringify({ hosts: { 'github.com': [{ login: 'work', active: true, state: 'success' }, { login: 'erin', active: false, state: 'success' }] } })],
+    [/^gh auth token --hostname github\.com --user erin$/, 'token-erin\n'],
+    [/^gh auth token --hostname github\.com --user work$/, 'token-work\n'],
+    [/^gh api --hostname github\.com repos\/octo\/demo --jq \.full_name$/, (call: Call) => (call.env?.GH_TOKEN === 'token-erin' ? 'octo/demo\n' : new Error('gh failed: Not Found (HTTP 404)'))],
+    [/^gh pr diff 7 --repo octo\/demo$/, new Error(TOO_LARGE)],
+    filesRoute(all, 'token-erin')
+  ])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(out.total, 330)
+  assert.equal(out.nextCursor, null)
+  assert.equal(out.files.length, 330)
+  const byPath = new Map(out.files.map((f) => [f.path, f]))
+  assert.equal(byPath.get('src/new-name.ts')?.oldPath, 'src/old-name.ts')
+  assert.equal(byPath.get('src/removed.ts')?.status, 'deleted')
+  assert.equal(byPath.get('vendor/huge.json')?.omitted, true)
+  assert.equal(byPath.get('pkg/f322.go')?.patch, '@@ -1 +1 @@\n-old322\n+new322')
+  // Pages 1–4, read 4 at a time; page 4 is short, so page 5 is never asked for.
+  const pages = w.runner.calls.filter((c) => c.args[0] === 'api' && /\/files\?/.test(c.args[c.args.length - 1])).map((c) => c.args[c.args.length - 1])
+  assert.deepEqual(pages.map((p) => Number(/page=(\d+)$/.exec(p)?.[1])).sort((a, b) => a - b), [1, 2, 3, 4])
+  assert.ok(w.runner.calls.filter((c) => /\/files\?/.test(c.args.join(' '))).every((c) => c.env?.GH_TOKEN === 'token-erin'))
+  // Cached like any diff.
+  await mounted.request('pr.diff', { repo: REPO, number: 7 })
+  assert.equal(w.runner.calls.filter((c) => /\/files\?/.test(c.args.join(' '))).length, 4)
+  await mounted.deactivate()
+})
+
+test('the files fallback stops at GitHub\'s 3,000-file cap and pages answers under the bridge limit', async () => {
+  // A full last page every time: the loop must still stop at 30 pages.
+  const all = prFilesFixture(3200).map((f, i) => (i === 10 ? { ...f, patch: `@@ -1 +1,40000 @@\n${'+'.padEnd(40, 'x').concat('\n').repeat(40_000)}` } : f))
+  const w = worker([...PR_ROUTES.filter(([re]) => !/pr diff/.test(re.source)), [/^gh pr diff 7 --repo octo\/demo$/, new Error(TOO_LARGE)], filesRoute(all)])
+  const mounted = await w.mount()
+  let cursor: number | null = 0
+  const seen: number[] = []
+  let truncated = 0
+  while (cursor !== null) {
+    const page: { files: { truncated?: boolean }[]; nextCursor: number | null; total: number } = await mounted.request('pr.diff', { repo: REPO, number: 7, cursor })
+    assert.equal(page.total, PR_FILES_MAX_PAGES * PR_FILES_PER_PAGE)
+    assert.ok(JSON.stringify(page).length < 1024 * 1024, 'each answer fits in 1 MiB')
+    truncated += page.files.filter((f) => f.truncated).length
+    seen.push(page.files.length)
+    cursor = page.nextCursor
+  }
+  assert.equal(seen.reduce((a, b) => a + b, 0), 3000)
+  assert.equal(truncated, 1, 'the 1.6 MB patch is cut, with the "too large" note')
+  assert.equal(w.runner.calls.filter((c) => /\/files\?/.test(c.args.join(' '))).length, PR_FILES_MAX_PAGES)
+  await mounted.deactivate()
+})
+
+test('pr.diff does not fall back to the files API for other gh pr diff failures', async () => {
+  const w = worker([[/^gh pr diff 7 --repo octo\/demo$/, new Error('HTTP 404: Not Found')], filesRoute(prFilesFixture(5))])
+  const mounted = await w.mount()
+  await assert.rejects(mounted.request('pr.diff', { repo: REPO, number: 7 }))
+  assert.equal(w.runner.calls.filter((c) => /\/files\?/.test(c.args.join(' '))).length, 0)
   await mounted.deactivate()
 })

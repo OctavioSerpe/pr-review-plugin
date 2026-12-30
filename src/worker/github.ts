@@ -2,6 +2,7 @@
 // Request bodies go to `gh api --input -` on stdin, so no text is ever parsed as a flag.
 import { commentApiPath, issueCommentDatabaseId, type CommentKind } from '../shared/comments.ts'
 import type {
+  DiffFileWire,
   DiffSide,
   InlineCommentInput,
   IssueComment,
@@ -272,6 +273,53 @@ export function contentsPath(path: string): string | null {
   return parts.map((p) => encodeURIComponent(p)).join('/')
 }
 
+/** `gh pr diff` refuses a PR that changes more than 300 files: `HTTP 406: Sorry, the diff
+ *  exceeded the maximum number of files (300)` … `PullRequest.diff too_large`. */
+export function isDiffTooLarge(error: unknown): boolean {
+  const e = error as { message?: unknown; stderr?: unknown } | null
+  const text = `${typeof e?.message === 'string' ? e.message : ''}\n${typeof e?.stderr === 'string' ? e.stderr : ''}`
+  return /\bHTTP 406\b|too_large|maximum number of files/i.test(text)
+}
+
+/** Files per page of `pulls/{n}/files` (GitHub's maximum). */
+export const PR_FILES_PER_PAGE = 100
+/** GitHub lists at most 3,000 files of a PR: 30 pages of 100. */
+export const PR_FILES_MAX_PAGES = 30
+/** Pages read at once. */
+const PR_FILES_CONCURRENCY = 4
+
+function wireStatus(value: unknown): DiffFileWire['status'] {
+  switch (value) {
+    case 'added':
+      return 'added'
+    case 'removed':
+      return 'deleted'
+    case 'renamed':
+      return 'renamed'
+    case 'copied':
+      return 'copied'
+    default:
+      // `modified`, `changed`, `unchanged`.
+      return 'modified'
+  }
+}
+
+/** One entry of `GET /repos/{owner}/{repo}/pulls/{number}/files` as a diff file. GitHub leaves
+ *  `patch` out of binary files and of files too large to show: those keep their status and
+ *  `+add −del`, marked `omitted` so the tab says so and offers GitHub. */
+export function prFileToWire(raw: Record<string, unknown>): DiffFileWire | null {
+  const path = str(raw.filename)
+  if (!path) return null
+  const status = wireStatus(raw.status)
+  const oldPath = (status === 'renamed' || status === 'copied') && str(raw.previous_filename) ? str(raw.previous_filename) : path
+  const patch = str(raw.patch).replace(/\r\n/g, '\n')
+  const additions = num(raw.additions)
+  const deletions = num(raw.deletions)
+  // A pure rename (no content change) has no patch either, and nothing is missing.
+  const omitted = !patch && !((status === 'renamed' || status === 'copied') && additions === 0 && deletions === 0)
+  return { path, oldPath, status, binary: false, additions, deletions, patch, ...(omitted ? { omitted: true } : {}) }
+}
+
 export const MERGE_FLAGS: Record<MergeMethod, string> = { squash: '--squash', merge: '--merge', rebase: '--rebase' }
 
 export interface GitHubDeps {
@@ -487,11 +535,47 @@ export class GitHub implements PullRequestProvider {
     }
   }
 
-  async diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string> {
-    return this.gh(ref, ['pr', 'diff', String(number), '--repo', repoSlug(ref)], {
-      signal,
-      timeoutMs: 120_000
-    })
+  /** The PR's unified diff from `gh pr diff`; past 300 files GitHub refuses it (HTTP 406
+   *  `too_large`), and the files come from the paginated files API instead. */
+  async diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string | DiffFileWire[]> {
+    try {
+      return await this.gh(ref, ['pr', 'diff', String(number), '--repo', repoSlug(ref)], {
+        signal,
+        timeoutMs: 120_000
+      })
+    } catch (error) {
+      if (signal?.aborted || !isDiffTooLarge(error)) throw error
+      return this.prFiles(ref, number, signal)
+    }
+  }
+
+  /** Every file of a PR (up to GitHub's 3,000) from `pulls/{n}/files`, page by page, through the
+   *  `gh` login that sees the repository. Stops at the first short page. */
+  async prFiles(ref: RepoRef, number: number, signal?: AbortSignal): Promise<DiffFileWire[]> {
+    const files: DiffFileWire[] = []
+    const page = (n: number) =>
+      this.ghJson<unknown>(
+        ref,
+        [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/pulls/${number}/files?per_page=${PR_FILES_PER_PAGE}&page=${n}`],
+        { signal, timeoutMs: 60_000 }
+      ).then((raw) => (Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []))
+    for (let first = 1; first <= PR_FILES_MAX_PAGES; first += PR_FILES_CONCURRENCY) {
+      const numbers = Array.from({ length: Math.min(PR_FILES_CONCURRENCY, PR_FILES_MAX_PAGES - first + 1) }, (_, i) => first + i)
+      const pages = await Promise.all(numbers.map(page))
+      let done = false
+      for (const rows of pages) {
+        for (const row of rows) {
+          const file = row && typeof row === 'object' ? prFileToWire(row) : null
+          if (file) files.push(file)
+        }
+        if (rows.length < PR_FILES_PER_PAGE) {
+          done = true
+          break
+        }
+      }
+      if (done) break
+    }
+    return files
   }
 
   /** One commit's own diff (against its first parent). */

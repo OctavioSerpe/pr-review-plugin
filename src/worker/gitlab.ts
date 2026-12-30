@@ -3,6 +3,7 @@
 // GitHub or GitLab.
 import { createHash } from 'node:crypto'
 import type {
+  DiffFileWire,
   CheckItem,
   ChecksSummary,
   DiffSide,
@@ -743,7 +744,8 @@ export interface PullRequestProvider {
   summary(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrSummary>
   threads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<ReviewThread[]>
   getPr(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrDetail>
-  diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string>
+  /** Unified diff text, or files already split (GitHub's files API for PRs over 300 files). */
+  diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string | DiffFileWire[]>
   commitDiff(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string>
   fileAt(ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<string>
   blobAt(ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<{ size: number; base64: string | null } | null>

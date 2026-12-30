@@ -206,6 +206,8 @@ export interface DiffFileWire {
   patch: string
   /** The patch was cut to fit a worker answer. */
   truncated?: boolean
+  /** GitHub sent no patch (a binary file, or one too large to show): the tab offers GitHub. */
+  omitted?: boolean
 }
 
 /** An image a frame can show without network: a `data:` URL, or why not inline. */
@@ -596,9 +598,10 @@ declare module 'orca' {
       input: { repo: string; number: number; draft: boolean }
       output: { ok: true; pr: PrDetail | null }
     }
-    /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` puts the
-     *  tab in a local workspace of the PR's repo when there is one (a pasted link); the default
-     *  keeps the focused workspace. `noWorkspace` means Orca has no local workspace at all. */
+    /** Writes the pointer file and opens the PR in a main editor tab. `prefer: 'repo'` (a pasted
+     *  link, a click in the panel's list) follows the `openLocation` setting: a local workspace of
+     *  the PR's repo when it says so and there is one; the default keeps the focused workspace.
+     *  `noWorkspace` means Orca has no local workspace at all. */
     'pr.openEditor': {
       input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused' }
       output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean }

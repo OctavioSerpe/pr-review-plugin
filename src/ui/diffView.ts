@@ -548,6 +548,18 @@ export class FileDiff {
       this.el.appendChild(h('div', { class: 'file-note' }, t('dv.binary')))
       return
     }
+    if (file.omitted && this.hunks.length === 0) {
+      // A PR over 300 files: GitHub's files API leaves out binary and very large patches.
+      this.el.appendChild(
+        h(
+          'div',
+          { class: 'file-note' },
+          h('div', null, t('dv.omitted')),
+          h('button', { class: 'btn btn-sm', style: 'margin-top:8px', onClick: () => this.host.openFilesOnGitHub() }, t('common.openOnGitHub'))
+        )
+      )
+      return
+    }
     if (this.hunks.length === 0) {
       this.el.appendChild(h('div', { class: 'file-note' }, file.status === 'renamed' ? t('dv.renamedOnly') : t('dv.noContentChanges')))
       return

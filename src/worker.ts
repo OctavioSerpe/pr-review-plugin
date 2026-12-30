@@ -334,7 +334,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
   const openLocation = async (): Promise<OpenLocation> => ((await setting('openLocation')) === 'repo' ? 'repo' : 'current')
   const multiPrBehavior = async (): Promise<MultiPrBehavior> => ((await setting('multiPrBehavior')) === 'tabs' ? 'tabs' : 'hub')
-  /** Where a PR that comes from outside (a pasted or copied link) opens. */
+  /** Where a PR picked by the person (a pasted or copied link, a click in the panel's list) opens. */
   const linkPrefer = async (): Promise<'repo' | 'focused'> => ((await openLocation()) === 'repo' ? 'repo' : 'focused')
   const gh = async () => resolve('gh', await setting('ghPath'))
   const glab = async () => resolve('glab', await setting('glabPath'))
@@ -498,6 +498,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     const hit = diffCache.get(key, maxAge)
     if (hit) return hit
     const text = commit ? await github.commitDiff(ref, commit, signal) : await github.diff(ref, number, signal)
+    // Past 300 files GitHub's diff comes from its files API, already split into files.
+    if (typeof text !== 'string') return diffCache.set(key, text)
     const files: DiffFileWire[] = parseDiff(text).map((f) => ({
       path: f.path,
       oldPath: f.oldPath,
@@ -516,6 +518,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     token: async () => (await deps.run(await gh(), ['auth', 'token', '--hostname', 'github.com'], { timeoutMs: 10_000 })).stdout,
     // The active one too: `token` is kept for a while, so it may be from before a `gh auth switch`.
     otherTokens: async () => (await accounts.all('github.com')).map((a) => a.token),
+    // A repository file (`/blob/<ref>/<path>?raw=true`) is read as the login that sees that repo.
+    repoToken: async (owner, repo) => (await accounts.forRepo({ host: 'github.com', owner, repo }))?.token ?? null,
     ...deps.media
   })
   const mediaFail = (error: unknown): never => {
@@ -1335,7 +1339,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const out = await openPrTab(ref, number, {
         title: typeof input.title === 'string' ? input.title : undefined,
         url: typeof input.url === 'string' ? input.url : undefined,
-        // `repo` marks a pasted link: it opens where the `openLocation` setting says.
+        // `repo` marks a PR picked in a frame (a pasted link, a list click): it opens where the
+        // `openLocation` setting says; without it, in the focused workspace.
         prefer: input.prefer === 'repo' ? await linkPrefer() : 'focused'
       })
       if (!out.opened) return { opened: false, reason: out.reason, ...(out.path ? { path: out.path } : {}), ...(out.noWorkspace ? { noWorkspace: true } : {}) }

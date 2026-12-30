@@ -68,6 +68,12 @@ function stateIcon(pr: PrSummary): SVGSVGElement {
   return icon('pr', 16, 'state-icon c-green')
 }
 
+/** What a click on a PR in the list asks the worker: `prefer: 'repo'` makes it follow the
+ *  `openLocation` setting, like a pasted link (the active workspace when it says `current`). */
+export function listOpenInput(repo: string, number: number, title?: string, url?: string) {
+  return { repo, number, prefer: 'repo' as const, ...(title ? { title } : {}), ...(url ? { url } : {}) }
+}
+
 export class PanelApp {
   private readonly root: HTMLElement
   private prefs: PanelPrefs = { repo: null, follow: true, filter: 'open', openIn: 'tab' }
@@ -311,7 +317,7 @@ export class PanelApp {
     this.markActive()
     if (!forceInline && this.prefs.openIn === 'tab') {
       try {
-        const out = await request('pr.openEditor', { repo, number, ...(title ? { title } : {}), ...(url ? { url } : {}) })
+        const out = await request('pr.openEditor', listOpenInput(repo, number, title, url))
         if (out.opened) return
         toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
       } catch (error) {
@@ -334,7 +340,7 @@ export class PanelApp {
         void this.loadPrs()
       },
       onOpenInTab: () => {
-        void request('pr.openEditor', { repo, number })
+        void request('pr.openEditor', { repo, number, prefer: 'repo' })
           .then((out) => {
             if (!out.opened) toast(out.reason ?? t('panel.tabFailed'), 'error')
           })

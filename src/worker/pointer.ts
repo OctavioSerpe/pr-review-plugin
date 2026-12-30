@@ -1,9 +1,10 @@
 // The small `.pr-review.json` file the custom editor opens: it names the PR, nothing else. It
 // lives in `.orca-pr-review/` of the workspace, which is added to `.git/info/exclude`.
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { batchFileName, batchPointerText, POINTER_DIR, pointerFileName, repoSlug, type BatchPr, type PointerFile, type RepoRef } from '../shared/keys.ts'
-import { wslPath, type Runner } from './exec.ts'
+import { t } from '../shared/i18n.ts'
+import { CommandError, wslPath, type Runner } from './exec.ts'
 
 export const EXCLUDE_LINE = `${POINTER_DIR}/`
 
@@ -44,6 +45,18 @@ export async function ensureExcluded(run: Runner, git: string | null, cwd: strin
   return true
 }
 
+/** Refuses a workspace whose folder is not on this computer, before anything is created: a
+ *  remote server's `/home/<user>/project` must never be `mkdir`-ed on a Mac (`ENOTSUP`). */
+export async function assertWorkspaceDir(workspacePath: string): Promise<void> {
+  let isDir = false
+  try {
+    isDir = (await stat(workspacePath)).isDirectory()
+  } catch {
+    isDir = false
+  }
+  if (!isDir) throw new CommandError(t('w.workspaceNotHere', { path: workspacePath }))
+}
+
 export function pointerContent(ref: RepoRef, number: number, extra: { title?: string; url?: string }): string {
   const pointer: PointerFile = {
     kind: 'orca-pr-review',
@@ -70,6 +83,7 @@ export async function writePointer(options: {
   const name = pointerFileName(options.ref, options.number)
   const absPath = path.join(dir, name)
   const content = pointerContent(options.ref, options.number, options)
+  await assertWorkspaceDir(options.workspacePath)
   await mkdir(dir, { recursive: true })
   const existing = await readText(absPath)
   // An unchanged file is left alone so an open editor tab is not told it changed.
@@ -92,6 +106,7 @@ export async function writeBatchPointer(options: {
   const name = batchFileName(options.id)
   const absPath = path.join(dir, name)
   const content = batchPointerText(options.id, options.prs, options.title)
+  await assertWorkspaceDir(options.workspacePath)
   await mkdir(dir, { recursive: true })
   if ((await readText(absPath)) !== content) await writeFile(absPath, content, 'utf8')
   await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)

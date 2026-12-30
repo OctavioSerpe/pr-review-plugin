@@ -10,6 +10,10 @@
 //   (`github.com/user-attachments/...` redirects to a signed S3 URL).
 // - The answer must say `image/*`; SVG stays an image (`<img src="data:image/svg+xml...">` never
 //   runs scripts) and is never put into the DOM as markup.
+// - A repository file (`github.com/<o>/<r>/blob/<ref>/<path>?raw=true`, `/raw/<ref>/<path>`,
+//   `raw.githubusercontent.com/<o>/<r>/<ref>/<path>`) of a private repo does not load with a token
+//   (GitHub's web wants browser cookies): it is read from the contents API instead, as the login
+//   that sees that repository, its type taken from the file name when the API says none.
 // - At most MAX_IMAGE_BYTES of image (bridge answers are capped at 1 MiB); bigger ones answer
 //   `{ tooLarge: true }` so the frame can offer to open them in the browser.
 import { lookup as dnsLookup } from 'node:dns'
@@ -135,6 +139,59 @@ export function isGitHubHost(hostname: string): boolean {
   return host === 'github.com' || host === 'api.github.com' || host.endsWith('.githubusercontent.com')
 }
 
+/** A file of a GitHub repository named by a web or raw URL. */
+export interface RepoFileRef {
+  owner: string
+  repo: string
+  /** A commit, tag or branch (the first path segment after `blob/` / `raw/`). */
+  ref: string
+  /** Repo-relative path, still percent-encoded as the URL had it. */
+  path: string
+}
+
+const NAME_RE = /^[A-Za-z0-9_.-]{1,100}$/
+
+/** `https://github.com/<o>/<r>/(blob|raw)/<ref>/<path>` (with or without `?raw=true`) and
+ *  `https://raw.githubusercontent.com/<o>/<r>/<ref>/<path>` (`refs/heads/<b>` too); null for
+ *  anything else. A branch with a slash in its name cannot be told from a folder: the first
+ *  segment is taken as the ref (links from agents and GitHub's own "Raw" button use a commit). */
+export function repoFileUrl(url: URL): RepoFileRef | null {
+  if (url.protocol !== 'https:') return null
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  const parts = url.pathname.split('/').filter(Boolean)
+  let owner: string, repo: string, rest: string[]
+  if (host === 'github.com') {
+    if (parts.length < 5 || (parts[2] !== 'blob' && parts[2] !== 'raw')) return null
+    ;[owner, repo] = parts
+    rest = parts.slice(3)
+  } else if (host === 'raw.githubusercontent.com') {
+    if (parts.length < 4) return null
+    ;[owner, repo] = parts
+    rest = parts.slice(2)
+  } else {
+    return null
+  }
+  if (rest[0] === 'refs' && (rest[1] === 'heads' || rest[1] === 'tags') && rest.length >= 4) rest = rest.slice(2)
+  const [ref, ...file] = rest
+  if (!NAME_RE.test(owner) || !NAME_RE.test(repo) || !ref || file.length === 0) return null
+  let decoded: string[]
+  try {
+    decoded = [ref, ...file].map((p) => decodeURIComponent(p))
+  } catch {
+    return null
+  }
+  if (decoded.some((p) => !p || p === '.' || p === '..')) return null
+  return { owner, repo, ref: decoded[0], path: file.join('/') }
+}
+
+/** The contents API URL that answers a repository file's raw bytes. */
+export function contentsApiUrl(file: RepoFileRef): URL {
+  return new URL(`https://api.github.com/repos/${file.owner}/${file.repo}/contents/${file.path}?ref=${encodeURIComponent(file.ref)}`)
+}
+
+/** Accept header of the contents API for a file's raw bytes. */
+export const RAW_ACCEPT = 'application/vnd.github.raw+json'
+
 function bareHost(url: URL): string {
   return url.hostname.replace(/^\[|\]$/g, '')
 }
@@ -255,8 +312,17 @@ export interface MediaDeps {
   /** Tokens to try when GitHub answers 404 with the first: an attachment's URL does not say which
    *  repository, and so which login, it belongs to. */
   otherTokens?: () => Promise<string[]>
+  /** The token of the `gh` login that sees a repository (for its files), or null. */
+  repoToken?: (owner: string, repo: string) => Promise<string | null>
   maxBytes?: number
   now?: () => number
+}
+
+interface LoadOptions {
+  /** Accept header for the first request (the contents API's raw type). */
+  accept?: string
+  /** The image type when the answer names none (from the file's extension). */
+  fallbackMime?: string | null
 }
 
 export class Media {
@@ -271,6 +337,7 @@ export class Media {
   private readonly lookup: Lookup
   private readonly getToken: () => Promise<string | null>
   private readonly otherTokens: () => Promise<string[]>
+  private readonly repoToken: (owner: string, repo: string) => Promise<string | null>
   readonly maxBytes: number
   private readonly now: () => number
 
@@ -279,6 +346,7 @@ export class Media {
     this.lookup = deps.lookup ?? systemLookup
     this.getToken = deps.token ?? (async () => null)
     this.otherTokens = deps.otherTokens ?? (async () => [])
+    this.repoToken = deps.repoToken ?? (async () => null)
     this.maxBytes = deps.maxBytes ?? MAX_IMAGE_BYTES
     this.now = deps.now ?? Date.now
   }
@@ -368,14 +436,36 @@ export class Media {
   }
 
   private async loadWithAnyToken(url: URL): Promise<ImagePayload> {
+    const file = repoFileUrl(url)
+    if (file) {
+      // A repository file: the contents API, as the login that sees the repo, then the others.
+      const api = contentsApiUrl(file)
+      const opts = { accept: RAW_ACCEPT, fallbackMime: mimeForPath(file.path) }
+      const first = await this.repoToken(file.owner, file.repo).catch(() => null)
+      try {
+        return await this.withOtherTokens(api, opts, first?.trim() || undefined)
+      } catch (error) {
+        // A public file the API refused (rate limit without a token…): the web URL may still do.
+        try {
+          return await this.withOtherTokens(url)
+        } catch {
+          throw error
+        }
+      }
+    }
+    return this.withOtherTokens(url)
+  }
+
+  private async withOtherTokens(url: URL, opts: LoadOptions = {}, firstToken?: string): Promise<ImagePayload> {
     try {
-      return await this.load(url)
+      return await this.load(url, firstToken, opts)
     } catch (error) {
       const hidden = (e: unknown) => e instanceof MediaError && e.code === 'not_found'
       if (!hidden(error) || url.protocol !== 'https:' || !isGitHubHost(url.hostname)) throw error
       for (const token of await this.otherTokens().catch(() => [])) {
+        if (token === firstToken) continue
         try {
-          return await this.load(url, token)
+          return await this.load(url, token, opts)
         } catch (next) {
           if (!hidden(next)) throw next
         }
@@ -384,7 +474,7 @@ export class Media {
     }
   }
 
-  private async load(start: URL, otherToken?: string): Promise<ImagePayload> {
+  private async load(start: URL, otherToken?: string, opts: LoadOptions = {}): Promise<ImagePayload> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
     try {
@@ -395,7 +485,8 @@ export class Media {
         checkHost(url)
         await this.checkResolved(url)
         const headers: Record<string, string> = {
-          Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*;q=0.8',
+          // The contents API's raw type only on the first hop (its redirect goes to a signed URL).
+          Accept: opts.accept && hop === 0 ? opts.accept : 'image/avif,image/webp,image/apng,image/svg+xml,image/*;q=0.8',
           'User-Agent': 'orca-pr-review'
         }
         if (authHost && url.protocol === 'https:' && url.hostname.toLowerCase() === authHost) {
@@ -431,7 +522,9 @@ export class Media {
           res.cancel()
           throw new MediaError(res.status === 404 ? 'not_found' : 'action_failed', t('w.imageHttp', { status: res.status }))
         }
-        const mime = imageMime(res.headers['content-type'])
+        // The contents API answers `application/vnd.github.raw+json` or `application/octet-stream`:
+        // the file name says what image it is.
+        const mime = imageMime(res.headers['content-type']) ?? opts.fallbackMime ?? null
         if (!mime) {
           res.cancel()
           throw new MediaError('action_failed', t('w.imageNotImage'))
