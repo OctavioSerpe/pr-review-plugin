@@ -208,6 +208,57 @@ function splitPath(path: string): { dir: string; base: string } {
   return i < 0 ? { dir: '', base: path } : { dir: path.slice(0, i + 1), base: path.slice(i + 1) }
 }
 
+
+/** How long a copied branch keeps its ✓. */
+export const BRANCH_COPIED_MS = 1200
+
+/** Copies a branch name exactly, flags the button for a moment and says so in a quiet toast. */
+export async function copyBranchName(
+  name: string,
+  deps: {
+    copy: (text: string) => Promise<boolean>
+    toast: (message: string, tone: 'success' | 'error') => void
+    mark: (copied: boolean) => void
+    later?: (run: () => void, ms: number) => void
+  }
+): Promise<boolean> {
+  const ok = await deps.copy(name).catch(() => false)
+  if (!ok) {
+    deps.toast(t('pr.copyBranchFailed'), 'error')
+    return false
+  }
+  deps.mark(true)
+  deps.toast(t('pr.copiedBranch', { branch: name }), 'success')
+  ;(deps.later ?? ((run, ms) => void setTimeout(run, ms)))(() => deps.mark(false), BRANCH_COPIED_MS)
+  return true
+}
+
+/** A branch pill of the Overview: a button that copies its name, with a small copy icon. */
+function branchButton(name: string): HTMLElement {
+  const mark = h('span', { class: 'branch-copy', 'aria-hidden': 'true' }, icon('copy', 11))
+  const btn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'branch branch-btn',
+      title: `${t('pr.copyBranchTitle')}: ${name}`,
+      'aria-label': `${t('pr.copyBranchTitle')}: ${name}`,
+      onClick: () =>
+        void copyBranchName(name, {
+          copy: copyText,
+          toast: (message, tone) => toast(message, tone),
+          mark: (copied) => {
+            btn.classList.toggle('copied', copied)
+            replace(mark, icon(copied ? 'check' : 'copy', 11))
+          }
+        })
+    },
+    h('span', { class: 'branch-name' }, name),
+    mark
+  )
+  return btn
+}
+
 export class PrView {
   readonly el: HTMLElement
   private pr: PrDetail | null = null
@@ -1859,9 +1910,9 @@ export class PrView {
         h('b', null, pr.author),
         h('span', { class: 'muted', title: fullTime(pr.createdAt) }, t('pr.opened', { time: relTime(pr.createdAt) })),
         h('span', { class: 'sep' }, '·'),
-        h('span', { class: 'branch', title: pr.baseRefName }, pr.baseRefName),
+        branchButton(pr.baseRefName),
         h('span', { class: 'muted' }, '←'),
-        h('span', { class: 'branch', title: pr.headRefName }, pr.headRefName)
+        branchButton(pr.headRefName)
       ),
       pr.labels.length ? h('div', { class: 'labels' }, pr.labels.map((l) => h('span', { class: 'label-chip' }, l))) : null
     )

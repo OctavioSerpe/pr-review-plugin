@@ -422,6 +422,13 @@ a { color: var(--primary); }
 .diffbar i.a { background: var(--green); }
 .diffbar i.d { background: var(--red); }
 .branch { font-family: var(--mono); font-size: 11px; background: var(--surface-2); border-radius: 5px; padding: 1px 6px; color: var(--fg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.branch-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid transparent; cursor: pointer; font-family: var(--mono); font-size: 11px; line-height: inherit; min-width: 0; text-align: left; transition: border-color .12s, background .12s; }
+.branch-btn .branch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.branch-btn .branch-copy { display: inline-flex; flex: none; color: var(--muted-fg); opacity: .55; transition: opacity .12s, color .12s; }
+.branch-btn:hover { background: var(--surface-3); border-color: var(--line-strong); }
+.branch-btn:hover .branch-copy, .branch-btn:focus-visible .branch-copy { opacity: 1; color: var(--fg); }
+.branch-btn:focus-visible { outline: none; border-color: var(--muted-fg); }
+.branch-btn.copied .branch-copy { opacity: 1; color: var(--green); }
 .sha { font-family: var(--mono); font-size: 11px; color: var(--muted-fg); background: var(--surface-2); border-radius: 5px; padding: 1px 6px; border: 0; cursor: pointer; flex: none; }
 button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .label-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 11.5px; color: var(--muted-fg); }
