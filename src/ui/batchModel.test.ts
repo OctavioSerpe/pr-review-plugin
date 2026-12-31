@@ -4,6 +4,10 @@ import {
   batchCounts,
   batchPosition,
   batchRepos,
+  clampChatWidth,
+  hubLayout,
+  HUB_LIST_MIN,
+  HUB_STACK_BELOW,
   filterBatch,
   itemKey,
   mergeJob,
@@ -272,4 +276,23 @@ test('batch merge: Stop ends the run after the merge in flight; the rest go back
   assert.deepEqual(result, { merged: 2, failed: 0, skipped: 4 })
   assert.deepEqual(rows.map((r) => r.status), ['merged', 'merged', 'idle', 'idle', 'idle', 'idle'])
   assert.deepEqual(mergeJobs(rows, defaults).map((j) => j.row.pr.number), [3, 4, 5, 7], 'still ticked for the next Confirm')
+})
+
+test('the hub chat sits beside the list from 720px, never squeezing it, and under it below that', () => {
+  // Side by side: the dragged width, up to 55% of the hub and never more than leaves the list its room.
+  assert.deepEqual(hubLayout(1400, 420), { stacked: false, chatWidth: 420 })
+  assert.deepEqual(hubLayout(1400, 1200), { stacked: false, chatWidth: 770 })
+  for (const width of [HUB_STACK_BELOW, 760, 800, 899, 900, 1000]) {
+    const { stacked, chatWidth } = hubLayout(width, 900)
+    assert.equal(stacked, false, `${width}px: beside the list`)
+    assert.ok(chatWidth !== null && width - chatWidth >= HUB_LIST_MIN, `${width}px: the list keeps ${HUB_LIST_MIN}px`)
+    assert.ok(chatWidth !== null && chatWidth >= 300, `${width}px: the chat keeps 300px`)
+  }
+  assert.deepEqual(hubLayout(1000, 100), { stacked: false, chatWidth: 300 }, 'never narrower than 300px')
+  // Narrower: stacked, both full width (the list never goes under the chat).
+  assert.deepEqual(hubLayout(HUB_STACK_BELOW - 1, 420), { stacked: true, chatWidth: null })
+  assert.deepEqual(hubLayout(360, 420), { stacked: true, chatWidth: null })
+  // Dragging the resizer: up to 70% of the hub, still leaving the list its room.
+  assert.equal(clampChatWidth(2000, 1800, 0.7), 1400)
+  assert.equal(clampChatWidth(800, 700, 0.7), 800 - HUB_LIST_MIN)
 })

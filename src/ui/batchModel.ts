@@ -333,3 +333,33 @@ export async function runMerges(
   }
   return result
 }
+
+// ---------------------------------------------------------------------------------------------
+// the hub's layout with the chat open
+
+/** From this width the chat sits beside the list; below it, under the list. */
+export const HUB_STACK_BELOW = 720
+/** What the list keeps beside the chat. */
+export const HUB_LIST_MIN = 340
+const HUB_CHAT_MIN = 300
+
+export interface HubLayout {
+  /** List on top, chat below, each with its own scroll. */
+  stacked: boolean
+  /** The chat's width beside the list (null: stacked, it takes the full width). */
+  chatWidth: number | null
+}
+
+/** Where the chat goes in a hub this wide: never over the list, and never squeezing it to nothing.
+ *  Beside it, the chat takes the width the user dragged it to, up to 55% of the hub and never
+ *  more than leaves the list `HUB_LIST_MIN`. */
+export function hubLayout(width: number, preferred: number): HubLayout {
+  if (width < HUB_STACK_BELOW) return { stacked: true, chatWidth: null }
+  return { stacked: false, chatWidth: clampChatWidth(width, preferred, 0.55) }
+}
+
+/** A chat width that leaves the list its room (`share`: the most of the hub it may take). */
+export function clampChatWidth(width: number, preferred: number, share: number): number {
+  const max = Math.max(HUB_CHAT_MIN, Math.min(Math.round(width * share), width - HUB_LIST_MIN))
+  return Math.min(max, Math.max(HUB_CHAT_MIN, Math.round(preferred)))
+}

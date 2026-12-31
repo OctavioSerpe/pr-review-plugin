@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { setLang, type Lang } from '../shared/i18n.ts'
-import { linkPlaceholders, linkState, pickPlaceholder, searchPlaceholders } from './openBar.ts'
+import { linkPlaceholders, linkState, pickPlaceholder, searchPlaceholders } from './openTarget.ts'
 
 test('the open bar enables "Abrir" only for a PR link or owner/repo#123', () => {
   assert.deepEqual(linkState(''), { kind: 'empty' })

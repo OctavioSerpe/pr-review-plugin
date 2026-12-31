@@ -11,7 +11,9 @@ import {
   batchCounts,
   batchRepos,
   canMergeRow,
+  clampChatWidth,
   filterBatch,
+  hubLayout,
   itemKey,
   MERGE_METHODS,
   mergeJob,
@@ -34,8 +36,7 @@ import { RenamePop } from './addPrPop.ts'
 import { BatchSwitcher, repoChip } from './batchSwitcher.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { autosize, avatar, h, icon, relTime, replace, submitHint, submitOnModEnter } from './dom.ts'
-import { pasteAsOneLine } from './openBar.ts'
-import { openPrTab, openPrTabs } from './openTarget.ts'
+import { openPrTab, openPrTabs, pasteAsOneLine } from './openTarget.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { defaultMergeMessage, prWebUrl } from './review.ts'
@@ -498,18 +499,17 @@ export class BatchView {
     } else this.layout()
   }
 
-  private chatWidth(): number {
-    const max = Math.max(320, Math.round(this.width * 0.55))
-    return Math.min(max, Math.max(300, this.prefs.chatWidth))
-  }
-
+  /** The chat never covers the list: beside it from HUB_STACK_BELOW (the list keeps its room even
+   *  while compact), under it below that, each with its own scroll. */
   private layout(): void {
     this.hub.classList.toggle('compact', this.compact)
     const open = this.prefs.chatOpen
+    const { stacked, chatWidth } = hubLayout(this.width, this.prefs.chatWidth)
     this.hub.classList.toggle('chat-open', open)
+    this.hub.classList.toggle('stacked', stacked)
     this.chatPane.classList.toggle('hidden', !open)
-    this.resizer.classList.toggle('hidden', !open || this.compact)
-    this.chatPane.style.width = this.compact ? '' : `${this.chatWidth()}px`
+    this.resizer.classList.toggle('hidden', !open || stacked)
+    this.chatPane.style.width = chatWidth === null ? '' : `${chatWidth}px`
   }
 
   private toggleChat(open = !this.prefs.chatOpen): void {
@@ -527,7 +527,7 @@ export class BatchView {
       const startW = this.chatPane.getBoundingClientRect().width
       this.resizer.classList.add('drag')
       const move = (e: MouseEvent) => {
-        const w = Math.max(300, Math.min(this.width * 0.7, startW + (startX - e.clientX)))
+        const w = clampChatWidth(this.width, startW + (startX - e.clientX), 0.7)
         this.chatPane.style.width = `${w}px`
         this.prefs.chatWidth = Math.round(w)
       }

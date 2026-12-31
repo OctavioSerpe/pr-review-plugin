@@ -37,7 +37,7 @@ import { modeRules, READ_ONLY_RULES, type Checkout } from './modes.ts'
 import type { CommandError, Runner, Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
 import { buildBatchPrompt } from './batch.ts'
-import { saveImages, sweepUploads, uploadParts, uploadsRoot, type SavedImages } from './uploads.ts'
+import { saveImages, sweepUploads, tempDirs, uploadParts, uploadsRoot, type SavedImages } from './uploads.ts'
 
 export { activityLabel, createStreamParser, type StreamEvent } from './streams.ts'
 
@@ -391,6 +391,9 @@ export interface ChatDeps {
   flushMs?: number
   /** Where attached images are saved (tests use their own folder). */
   uploadsRoot?: string
+  /** Folders Claude may read besides the workspace (absent: the system temp folder, as given and
+   *  resolved, where it saves long diffs with Bash). */
+  scratchDirs?: readonly string[]
   /** A turn with edits allowed ended (done, failed or stopped): the agent may have commented on
    *  or pushed to the PR, so the worker drops what it cached of it. */
   onEditTurnEnd?: (key: string) => void
@@ -457,6 +460,12 @@ export class ChatManager {
 
   private get uploadsRoot(): string {
     return this.deps.uploadsRoot ?? uploadsRoot()
+  }
+
+  private scratch: Promise<readonly string[]> | null = null
+  private scratchDirs(): Promise<readonly string[]> {
+    this.scratch ??= this.deps.scratchDirs ? Promise.resolve(this.deps.scratchDirs) : tempDirs()
+    return this.scratch
   }
 
   async history(key: string): Promise<ChatHistory> {
@@ -666,6 +675,7 @@ export class ChatManager {
           modeRules(mode, [{ slug: context.slug, number: context.number, headRefName: context.pr?.headRefName ?? null, headRefOid: context.pr?.headRefOid ?? null }], context.checkout ?? null)
         )
     const system = withInstructions(baseSystem, instructions)
+    const scratch = agent === 'claude' ? await this.scratchDirs() : []
     const attempt = (opts: { resume: string | null; partial: boolean; retries: number }) => {
       const includeContext = !opts.resume || (headOid !== null && history.contextHeadOid !== headOid)
       const prompt = batch
@@ -698,6 +708,7 @@ export class ChatManager {
         resume: opts.resume,
         partial: opts.partial,
         images: saved,
+        scratch,
         mode
       })
       const parser = plan.parser()

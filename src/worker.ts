@@ -42,7 +42,20 @@ import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
 import { GhAccounts, tokenEnv } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
-import { batchDrop, findPointerFile, isPointerName, pointerDrop, renamePointer, writeBatchPointer, writePointer, type PointerMatch } from './worker/pointer.ts'
+import {
+  batchDrop,
+  findPointerFile,
+  isPointerName,
+  OrcaCli,
+  pointerDrop,
+  renamePointer,
+  repoKeyOf,
+  writeBatchPointer,
+  writePointer,
+  type CliWorkspace,
+  type PointerDrop,
+  type PointerMatch
+} from './worker/pointer.ts'
 import {
   BATCH_CONCURRENCY,
   batchContext,
@@ -55,7 +68,6 @@ import {
   type BatchEntry,
   type BatchItem
 } from './worker/batch.ts'
-import { OrcaCli, repoKeyOf, type CliWorkspace, type PointerDrop } from './worker/orcaCli.ts'
 import { BranchPrs, readClipboard, soleLinked, statusUpdate, tabOrder, usableBranch, type BranchPr, type TabPlace } from './worker/quick.ts'
 import { isLocal, normalizeBranch, Repos, UNKNOWN_HOST, type WorkspaceRow } from './worker/repos.ts'
 

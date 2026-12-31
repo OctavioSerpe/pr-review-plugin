@@ -6,7 +6,7 @@
 // Folders older than a day are swept on start, before each save and every few hours; uploads never
 // sent are dropped after an hour, and half-sent ones after a few minutes without a chunk.
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { AgentId, ChatAttachment } from '../protocol.ts'
@@ -31,6 +31,13 @@ export const UPLOAD_MAX_AGE_MS = 24 * 60 * 60_000
 /** Where uploads live: `<tmp>/pr-review-chat-attachments`. */
 export function uploadsRoot(base = tmpdir()): string {
   return path.join(base, UPLOADS_DIR)
+}
+
+/** The system temp folder, as given and resolved (macOS: `/var/…` is `/private/var/…`): Claude gets
+ *  both with `--add-dir`, so whichever path it uses to open a file it saved there is allowed. */
+export async function tempDirs(base = tmpdir(), resolve: (dir: string) => Promise<string> = realpath): Promise<string[]> {
+  const real = await resolve(base).catch(() => base)
+  return real === base ? [base] : [base, real]
 }
 
 const EXT: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }

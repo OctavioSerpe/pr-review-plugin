@@ -5,7 +5,7 @@ import path from 'node:path'
 import { assert, test } from 'orca/testing'
 import { batchIdFor, batchPrOf, parseAnyPointer, parsePointer, parseRepoSlug } from '../shared/keys.ts'
 import { runFile } from './exec.ts'
-import { dropCommand, workspaceSelector } from './orcaCli.ts'
+import { dropCommand, workspaceSelector } from './pointer.ts'
 import { batchDrop, pointerDrop } from './pointer.ts'
 
 const REF = parseRepoSlug('octo/demo')!

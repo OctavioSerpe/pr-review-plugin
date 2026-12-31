@@ -5,6 +5,8 @@
 //   claude  -p --output-format stream-json --verbose --model <alias|id> --effort <level> --resume <id>
 //           (prompt on stdin; --disallowedTools Edit,Write,NotebookEdit keeps the chat read-only;
 //            attached images: --add-dir <folder> and their paths in the prompt, opened with Read;
+//            the system temp folder: --add-dir <tmp> too, so a diff it saved there with Bash
+//            (`mktemp -d`, `gh pr diff > …`) opens with Read instead of a refused permission;
 //            models: the SDK `initialize` request on stdin, else Claude Code's catalog cache in
 //            $CLAUDE_CONFIG_DIR|~/.claude/cache/model-catalog, plus the model in settings.json)
 //   codex   exec --json -s read-only --skip-git-repo-check -m <slug> -c model_reasoning_effort="<level>" -
@@ -385,6 +387,9 @@ export function planTurn(
     partial?: boolean
     /** Attached images: their absolute paths and the folder that holds them. */
     images?: { dir: string; paths: string[] } | null
+    /** Folders Claude may also read (the system temp folder, as given and resolved): it saves
+     *  long diffs there with Bash and opens them with Read, which refuses a folder it wasn't given. */
+    scratch?: readonly string[]
     /** Absent: read-only. */
     mode?: ChatMode
   }
@@ -397,6 +402,8 @@ export function planTurn(
       const args = ['-p', '--output-format', 'stream-json', '--verbose']
       if (o.partial !== false) args.push('--include-partial-messages')
       if (images) args.push('--add-dir', images.dir)
+      // One flag per folder: `--add-dir` takes several values, so each is followed by a flag.
+      for (const dir of new Set(o.scratch ?? [])) if (dir) args.push('--add-dir', dir)
       args.push('--append-system-prompt', o.system)
       if (edit) args.push('--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_EDIT_TOOLS)
       else args.push('--disallowedTools', 'Edit,Write,NotebookEdit')

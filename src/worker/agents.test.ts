@@ -349,6 +349,24 @@ test('attached images reach each agent its own way: --add-dir, --image or only t
   }
 })
 
+test('claude may read the temp folder (as given and resolved) where it saves long diffs with Bash', () => {
+  const base = { prompt: 'Q', system: 'SYS', model: null, effort: null, resume: null }
+  const scratch = ['/var/folders/x/T', '/private/var/folders/x/T', '/var/folders/x/T', '']
+  for (const mode of ['read-only', 'edit'] as const) {
+    const args = planTurn('claude', { ...base, scratch, mode }).args
+    const added = args.flatMap((a, i) => (args[i - 1] === '--add-dir' ? [a] : []))
+    assert.deepEqual(added, ['/var/folders/x/T', '/private/var/folders/x/T'], `${mode}: each folder once, empty ones skipped`)
+    assert.equal(args[args.lastIndexOf('--add-dir') + 2], '--append-system-prompt', 'a flag follows the last folder')
+  }
+  const images = { dir: '/tmp/up/1', paths: ['/tmp/up/1/1-a.png'] }
+  const both = planTurn('claude', { ...base, images, scratch: ['/tmp'] }).args
+  assert.deepEqual(both.slice(both.indexOf('--add-dir'), both.indexOf('--append-system-prompt')), ['--add-dir', '/tmp/up/1', '--add-dir', '/tmp'])
+  assert.ok(!planTurn('claude', base).args.includes('--add-dir'), 'none given, no flag')
+  for (const agent of ['codex', 'agy', 'devin'] as const) {
+    assert.ok(!planTurn(agent, { ...base, scratch: ['/tmp'] }).args.includes('/tmp'), `${agent}: only Claude gets the temp folder`)
+  }
+})
+
 // Trimmed from `claude -p --input-format stream-json …` answering the SDK `initialize` request.
 const CLAUDE_INIT = [
   JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' }),

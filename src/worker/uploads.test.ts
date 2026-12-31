@@ -11,6 +11,7 @@ import {
   imageFileName,
   saveImages,
   sweepUploads,
+  tempDirs,
   uploadParts,
   uploadsRoot,
   UploadStore,
@@ -48,6 +49,13 @@ test('images are saved in a new private folder per message, with their exact byt
   } finally {
     await rm(base, { recursive: true, force: true })
   }
+})
+
+test('the temp folder for --add-dir: as given and resolved when a symlink differs, else once', async () => {
+  assert.deepEqual(await tempDirs('/var/folders/x/T', async () => '/private/var/folders/x/T'), ['/var/folders/x/T', '/private/var/folders/x/T'])
+  assert.deepEqual(await tempDirs('/tmp/plain', async (d) => d), ['/tmp/plain'])
+  assert.deepEqual(await tempDirs('/gone', () => Promise.reject(new Error('ENOENT'))), ['/gone'])
+  assert.equal((await tempDirs())[0], tmpdir())
 })
 
 test('the sweep removes message folders older than a day and keeps newer ones', async () => {

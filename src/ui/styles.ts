@@ -1270,6 +1270,15 @@ button.bh-title:hover { background: var(--surface-2); }
 button.repo-chip { cursor: pointer; }
 button.repo-chip:hover { border-color: color-mix(in srgb, var(--rc) 45%, transparent); }
 button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: transparent; }
+/* The hub's chat never covers the list (the PR view's compact overlay doesn't apply here): beside it
+   from 720px, where the list keeps its room; narrower, list on top and chat below, each with its own
+   scroll and a height it never goes under (the body scrolls when both don't fit). */
+.prv.bh .bh-main { min-width: 0; }
+.prv.bh.compact .prv-chat { position: static; z-index: auto; min-width: 300px; border-left: 0; box-shadow: none; animation: none; }
+.prv.bh.stacked .prv-body { flex-direction: column; overflow-y: auto; }
+.prv.bh.stacked .bh-main { flex: 1 1 45%; min-height: 200px; }
+.prv.bh.stacked .prv-chat { flex: 1 1 55%; width: auto; min-width: 0; min-height: 300px; border-top: 1px solid var(--line-strong); }
+.prv.bh.stacked .bh-wrap { padding-bottom: 20px; }
 .bh-wrap { max-width: 1180px; margin: 0 auto; padding: 14px 18px 60px; display: flex; flex-direction: column; gap: 12px; }
 .bh-add .input { height: 34px; }
 .bh-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); container-type: inline-size; }

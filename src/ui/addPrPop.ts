@@ -7,7 +7,7 @@ import { extractPrRefs, POINTER_SUFFIX, tabFileName } from '../shared/keys.ts'
 import type { PointerRef } from '../protocol.ts'
 import { errorText, request, toast } from './bridge.ts'
 import { h, icon, replace, submitHint, submitOnModEnter } from './dom.ts'
-import { pasteAsOneLine } from './openBar.ts'
+import { pasteAsOneLine } from './openTarget.ts'
 
 export interface AddPrPopOptions {
   /** Adds the PRs in `text`; answers true when some were added (the popover then closes). */

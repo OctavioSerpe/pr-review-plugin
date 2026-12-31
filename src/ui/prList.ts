@@ -6,8 +6,7 @@ import { errorText, load, openExternal, request, save, themeButton, toast } from
 import { dateLocale, t } from '../shared/i18n.ts'
 import { AccountPicker } from './account.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
-import { openPrTab, openPrTabs } from './openTarget.ts'
-import { linkPlaceholders, linkState, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openBar.ts'
+import { linkPlaceholders, linkState, openPrTab, openPrTabs, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openTarget.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, statusBadges } from './prView.ts'
 

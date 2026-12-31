@@ -1769,6 +1769,9 @@ test('claude gets --add-dir for pasted images, and the group chat takes uploads 
     assert.ok(child.input.includes(`${dir}/1-ui.png`) || child.input.includes(path.join(dir, '1-ui.png')))
     assert.ok(child.input.includes('Read tool'))
     assert.ok(child.input.includes('# Notes'))
+    // The system temp folder too, so a diff Claude saved there with Bash (`mktemp -d`) opens with Read.
+    const added = child.args.flatMap((a, i) => (child.args[i - 1] === '--add-dir' ? [a] : []))
+    assert.ok(added.includes(tmpdir()), `the temp folder is an --add-dir: ${added.join(' ')}`)
     await mounted.deactivate()
   } finally {
     await rm(root, { recursive: true, force: true })
