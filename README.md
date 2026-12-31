@@ -99,7 +99,8 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 - **Copied link to PR tab.** Copy a GitHub PR link from anywhere, such as an agent chat, Slack or the browser. Then press `Cmd+Option+Shift+P` (`Ctrl+Alt+Shift+P` on Windows and Linux), or run **PR Review: Open PR from clipboard** from `Cmd+K`.
   - It reads `.../pull/123` links, including `/files`, `#discussion_r…` and `#issuecomment-…`, and `owner/repo#123`, even with other text around them.
-  - The PR opens in a full PR Review tab, in the active workspace by default. The **Where to open PR tabs** setting can send it to a workspace of the PR's repository instead (see [Settings](#settings)).
+  - The PR opens in a full PR Review tab, in the active workspace by default, also when that one is on a [paired Orca server or over SSH](#workspaces-on-another-machine). With no active workspace, or when it can't open there, it goes to the workspace the PR is linked to in Orca. Otherwise PR Review asks where to open it.
+  - The **Where to open PR tabs** setting can send it to a workspace of the PR's repository instead (see [Settings](#settings)).
   - Wherever the tab is, the agent chat and Go to Definition use a local checkout of the PR's repository when Orca has one.
   - With **several** PR links on the clipboard, they open together in a [Batch Hub](#multi-pr-batch-hub--cross-repo-agent-chat), or in a tab each.
 - **Current branch PR in the status bar.** When the branch of the active workspace has an open PR, the status bar shows `PR #123`.
@@ -220,7 +221,7 @@ PR Review's settings are in Orca's plugin settings.
 
 | Setting | Values | What it does |
 | --- | --- | --- |
-| **Where to open PR tabs** (`openLocation`) | **Current workspace (stay where I am)** (default), Matching repository workspace | Where a PR tab opens: a copied or pasted link, or a PR clicked in the panel's list. *Current* keeps you in the active workspace; the PR repo's workspace, or the first local one, is used only when no local workspace is active (for example, when the active one is on a paired remote Orca server). *Matching repository* jumps to a workspace of the PR's repository when Orca has one. Either way, the agent chat and Go to Definition use a local checkout of the PR's repository. |
+| **Where to open PR tabs** (`openLocation`) | **Current workspace (stay where I am)** (default), Matching repository workspace | Where a PR picked in the panel's list, or a copied or pasted PR link, opens its tab. *Current* keeps you in the active workspace, on any machine; when there is none, or it can't open there, the tab goes to the one workspace the PR is linked to in Orca. *Matching repository* stays only if the active workspace is of the PR's repository; otherwise it goes to the linked workspace, then to a local one of that repository, then to the active one. When none of these works, or the PR is linked to several workspaces, PR Review asks. A Batch Hub has no linked workspace, so it skips that step. Either way, the agent chat and Go to Definition use a local checkout of the PR's repository. |
 | **When opening multiple PRs** (`multiPrBehavior`) | **Open Batch Hub (recommended)** (default), Open all as separate tabs | What several links at once do: open a Batch Hub, or a tab per PR (at most 10). |
 | **Path to gh** / **Path to glab** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
 | **Code hosting provider** (`provider`) | **Auto detect** (default), GitHub, GitLab | Select GitLab for a self-managed GitLab host that cannot be identified from its hostname. |
@@ -302,6 +303,12 @@ GitLab supports the main review flow in this plugin, including discussions, inli
 - A Batch Hub loads its PRs at most 4 at a time with `gh pr view`, plus one small GraphQL query per PR to count its open conversations. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
 - When GitHub answers a read with a transient `HTTP 502`, `503` or `504` (GraphQL degraded or slow), the worker tries it again up to twice, after 0.6 s and 1.2 s. Writes (merges, comments, reviews) never run twice. If the PR list's full query (with files and latest reviews) still times out, a lighter one without them loads the list anyway, with the plain `+add −del` and no reviewers.
 - PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working. A renamed file keeps working: opening the same PR or group again finds it by its content (the PR, or the group's id) instead of writing a second file.
+
+### Workspaces on another machine
+
+- A PR tab can open in a workspace on a paired Orca server or over SSH. Only the tab is there: PR Review still runs on your computer, with your `gh` login, and the agent chat and Go to Definition need a local checkout of the PR's repository.
+- The plugin can't write files on another machine, so the first time a PR opens in such a workspace it runs one command in a terminal there, which writes the pointer file and closes. The command holds the repository and PR number, never the PR's title or text.
+- This uses the `orca` command on your computer. A paired server that runs Windows, or one that is off, can't take the tab, so the next place is used.
 
 ## License
 

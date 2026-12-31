@@ -1243,6 +1243,9 @@ label.ho-check { cursor: pointer; }
 .ho-error:empty { display: none; }
 .ho-end { position: sticky; bottom: -20px; display: flex; flex-direction: column; gap: 10px; margin: -4px 0 -20px; padding: 10px 0 20px; background: var(--bg); }
 .ho-foot { display: flex; justify-content: flex-end; gap: 8px; }
+/* Where should it open? */
+.where-list { max-height: min(320px, 50vh); }
+.where-list > .ho-agent.active { background: var(--surface-3); }
 
 /* ---------------- Batch Hub ---------------- */
 .bh-root, .bh-pr { height: 100vh; }

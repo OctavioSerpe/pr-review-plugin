@@ -9,14 +9,14 @@ import {
   BranchPrs,
   checksLine,
   clipboardCommands,
-  pickWorkspace,
   readClipboard,
   statusTone,
+  soleLinked,
   statusUpdate,
+  tabOrder,
   usableBranch,
   type BranchPr
 } from './quick.ts'
-import type { WorkspaceRow } from './repos.ts'
 
 type Call = { file: string; args: string[] }
 
@@ -53,57 +53,21 @@ test('reads the clipboard with the platform tool, never a shell', async () => {
   assert.equal(none.calls.length, 3)
 })
 
-const row = (id: string, path: string, extra: Partial<WorkspaceRow> = {}): WorkspaceRow => ({
-  id,
-  kind: 'worktree',
-  name: id,
-  path,
-  branch: 'main',
-  hostId: 'local',
-  ...extra
+test('a tab goes to the workspace on screen, then the one the PR is linked to; nothing else without asking', () => {
+  assert.deepEqual(tabOrder('focused', false), ['focused', 'linked'])
+  assert.deepEqual(tabOrder('focused', true), ['focused', 'linked'])
 })
 
-test('a pasted link opens in a workspace of its repo, else the focused one, else the first', () => {
-  const other = row('other', '/code/other')
-  const demoA = row('demo-a', '/code/demo-a')
-  const demoB = row('demo-b', '/code/demo-b')
-  const remote = row('remote', '/srv/demo', { hostId: 'ssh:box' })
-  const rows = [other, demoA, demoB, remote]
-
-  // The focused workspace is another repo: the repo's own workspace wins.
-  let pick = pickWorkspace({ rows, repoIds: new Set(['demo-a', 'demo-b']), focusedId: 'other', prefer: 'repo' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['demo-a', 'repo'])
-  // Among the repo's workspaces, the focused one.
-  pick = pickWorkspace({ rows, repoIds: new Set(['demo-a', 'demo-b']), focusedId: 'demo-b', prefer: 'repo' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['demo-b', 'repo'])
-  // No workspace of that repo: the focused workspace still opens it.
-  pick = pickWorkspace({ rows, repoIds: new Set(), focusedId: 'other', prefer: 'repo' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['other', 'focused'])
-  // The focused workspace is remote (no local file can be written there): the first local one.
-  pick = pickWorkspace({ rows, repoIds: new Set(), focusedId: 'remote', prefer: 'repo' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['other', 'first'])
-  // A remote workspace of the repo does not count.
-  pick = pickWorkspace({ rows: [other, remote], repoIds: new Set(['remote']), focusedId: null, prefer: 'repo' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['other', 'first'])
-  // Nothing local at all.
-  assert.equal(pickWorkspace({ rows: [remote], repoIds: new Set(), focusedId: 'remote', prefer: 'repo' }), null)
-  assert.equal(pickWorkspace({ rows: [], repoIds: new Set(), focusedId: null, prefer: 'focused' }), null)
-  // `focused` first (a PR picked in the panel list): the focused workspace even for another repo.
-  pick = pickWorkspace({ rows, repoIds: new Set(['demo-a']), focusedId: 'other', prefer: 'focused' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['other', 'focused'])
-  pick = pickWorkspace({ rows, repoIds: new Set(['demo-a']), focusedId: 'remote', prefer: 'focused' })
-  assert.deepEqual([pick?.row.id, pick?.reason], ['demo-a', 'repo'])
+test('with "Matching repository workspace", what fits the PR comes before what is on screen', () => {
+  assert.deepEqual(tabOrder('repo', false), ['linked', 'repo', 'focused'])
+  // The one on screen is of that repo: no reason to leave it.
+  assert.deepEqual(tabOrder('repo', true), ['focused', 'linked', 'repo'])
 })
 
-test('local drive and WSL workspaces can host tabs, unrelated shares and remote hosts cannot', () => {
-  const pick = (r: WorkspaceRow) => pickWorkspace({ rows: [r], repoIds: new Set(), focusedId: r.id, prefer: 'focused' })
-  for (const path of ['C:/repo', 'D:\\repo', '//wsl$/Ubuntu/home/me/repo', String.raw`\\wsl.localhost\Ubuntu-24.04\home\me\repo`]) {
-    assert.equal(pick(row('here', path))?.row.path, path)
-    assert.equal(pick(row('there', path, { hostId: 'runtime:remote' })), null)
-  }
-  for (const path of ['C:relative', '//server/share/repo', String.raw`\\server\share\repo`, '//wsl$/--help/repo']) {
-    assert.equal(pick(row('other', path)), null)
-  }
+test('a PR linked to several workspaces does not pick one by itself', () => {
+  assert.equal(soleLinked([]), null)
+  assert.equal(soleLinked(['a']), 'a')
+  assert.equal(soleLinked(['a', 'b']), null)
 })
 
 test('only branch names that cannot read as a flag reach gh', () => {

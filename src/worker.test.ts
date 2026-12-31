@@ -1942,6 +1942,218 @@ test('pr.openEditor with prefer repo (a link pasted in the panel) and openLocati
     await mounted.deactivate()
   }))
 
+// ---------------------------------------------------------------- workspaces on other machines
+
+interface FakeWorkspace {
+  id: string
+  displayName: string
+  path: string
+  branch?: string
+  repoId?: string
+  hostId?: string
+  /** PR links it has in Orca. */
+  links?: string[]
+}
+
+const PR_7 = 'https://github.com/octo/demo/pull/7'
+const REMOTE_WS: FakeWorkspace = { id: 'repo-9::/home/me/project', displayName: 'project', path: '/home/me/project', branch: 'refs/heads/main', repoId: 'repo-9' }
+const POINTER_7 = '.orca-pr-review/octo__demo__pr-7.pr-review.json'
+
+/** The `orca` command of a desktop paired with the server `box`. A file exists there once a
+ *  terminal was asked to write it, unless `writes` is off. */
+function fakeOrca(options: { box?: FakeWorkspace[]; here?: FakeWorkspace[]; files?: string[]; writes?: boolean; platform?: string } = {}) {
+  const files = new Set(options.files ?? [])
+  const calls: string[] = []
+  const refuse = (code: string, message = code) => Object.assign(new Error(message), { stdout: JSON.stringify({ ok: false, error: { code, message } }) })
+  const answer = (result: unknown) => JSON.stringify({ ok: true, result })
+  const route: [RegExp, Reply] = [
+    /^orca (environment|worktree|reference|repo|file|terminal) /,
+    ({ args }) => {
+      const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+      const server = flag('--environment')
+      const rows = (server === 'env-1' ? options.box : options.here) ?? []
+      const ws = rows.find((w) => `id:${w.id}` === flag('--worktree') || w.id === flag('--worktree'))
+      const verb = `${args[0]} ${args[1]}`
+      calls.push(`${verb}${server ? ` @${server}` : ''}`)
+      if (verb === 'environment list') return answer({ environments: [{ id: 'env-1', name: 'box', hostPlatform: options.platform ?? 'linux' }] })
+      if (verb === 'worktree list') return answer({ worktrees: rows })
+      if (verb === 'repo list') return answer({ repos: [{ id: 'repo-9', gitRemoteIdentity: { canonicalKey: 'github.com/Octo/demo' } }] })
+      if (verb === 'reference find') return answer({ matches: rows.filter((w) => w.links?.includes(args[2])).map((w) => ({ workspace: { id: w.id, name: w.displayName, hostId: w.hostId ?? 'local', archived: false } })) })
+      if (verb === 'terminal switch') return answer({ focus: { navigated: true } })
+      if (verb === 'terminal close') return answer({ close: {} })
+      if (!ws) return refuse('selector_not_found')
+      if (verb === 'worktree show') return answer({ worktree: ws })
+      if (verb === 'terminal create') {
+        const name = /[\w.-]+\.pr-review\.json/.exec(flag('--command') ?? '')?.[0]
+        if (options.writes !== false) files.add(`${ws.id}|.orca-pr-review/${name}`)
+        return answer({ terminal: { handle: 'term_1' } })
+      }
+      return files.has(`${ws.id}|${args[2]}`) ? answer({ opened: true }) : refuse('runtime_error', `ENOENT: no such file or directory, open '${args[2]}'`)
+    }
+  ]
+  return { route, calls }
+}
+
+/** In front: `front`, a workspace `workspace.list` misses (a paired server's), or none. */
+function pairedHost(front: FakeWorkspace | null, local: Parameters<typeof quickHost>[0] = {}) {
+  const host = quickHost(local)
+  host.respond('workspace.readContext', front && { workspaceId: front.id, branch: 'main', displayName: front.displayName, terminals: [] })
+  return host
+}
+
+const FAST = { orcaCli: { pollMs: 1, writeMs: 40 } }
+
+test('a PR opens in the workspace on screen when that is on a paired server', () =>
+  withDir(async (dir) => {
+    const orca = fakeOrca({ box: [REMOTE_WS] })
+    // The PR's repo has a local workspace too: what is on screen still wins.
+    const w = worker([orca.route, ...quickRoutes(dir)], { host: pairedHost(REMOTE_WS, { demoDir: dir }), ...FAST })
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, title: "It's $(whoami)", prefer: 'repo' })
+    assert.deepEqual(out, { opened: true, path: POINTER_7, workspaceId: REMOTE_WS.id })
+    assert.deepEqual(orca.calls, ['environment list', 'worktree show @env-1', 'file open @env-1', 'terminal create @env-1', 'file open @env-1', 'terminal close @env-1'])
+    // Brought to the front by this Orca's own window, which is already on that workspace.
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: REMOTE_WS.id, path: POINTER_7 }])
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [])
+    // Nothing a PR author wrote reaches the shell, and nothing is written on this machine.
+    const typed = w.runner.calls.find((c) => c.args[1] === 'create')?.args.join(' ') ?? ''
+    assert.ok(typed.includes('"repo":"octo/demo","number":7') && !typed.includes('whoami'))
+    await assert.rejects(readFile(path.join(dir, POINTER_7), 'utf8'))
+
+    // Again: the file is there, so no terminal.
+    orca.calls.length = 0
+    assert.equal((await mounted.request('pr.openEditor', { repo: REPO, number: 7 })).opened, true)
+    assert.deepEqual(orca.calls, ['worktree show @env-1', 'file open @env-1'])
+    await mounted.deactivate()
+  }))
+
+test('a paired server\'s workspace wins over a folder with the same path on this computer', () =>
+  withDir(async (dir) => {
+    const twin = { ...REMOTE_WS, id: `repo-9::${dir}`, path: dir }
+    const w = worker([fakeOrca({ box: [twin] }).route, ...quickRoutes('/nowhere')], { host: pairedHost(twin), ...FAST })
+    const mounted = await w.mount()
+    assert.deepEqual(await mounted.request('pr.openEditor', { repo: REPO, number: 7 }), { opened: true, path: POINTER_7, workspaceId: twin.id })
+    await assert.rejects(readFile(path.join(dir, POINTER_7), 'utf8'))
+    await mounted.deactivate()
+  }))
+
+test('without a workspace on screen, a PR opens in the one it is linked to', () =>
+  withDir(async (dir) => {
+    // On this machine.
+    const demo = { id: `repo-1::${dir}`, displayName: 'demo', path: dir, links: [PR_7] }
+    let w = worker([fakeOrca({ here: [demo], box: [REMOTE_WS] }).route, ...quickRoutes(dir)], { host: pairedHost(null, { demoDir: dir }), ...FAST })
+    let mounted = await w.mount()
+    assert.equal((await mounted.request('pr.openEditor', { repo: REPO, number: 7 })).workspaceId, demo.id)
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [{ workspaceId: demo.id }])
+    assert.equal((await readPointer(dir, path.basename(POINTER_7))).number, 7)
+    await mounted.deactivate()
+
+    // On the paired server: the window moves there by showing the terminal that writes the file.
+    const orca = fakeOrca({ box: [{ ...REMOTE_WS, links: [PR_7] }] })
+    w = worker([orca.route, ...quickRoutes(dir)], { host: pairedHost(null, { demoDir: dir }), ...FAST })
+    mounted = await w.mount()
+    assert.deepEqual(await mounted.request('pr.openEditor', { repo: REPO, number: 7 }), { opened: true, path: POINTER_7, workspaceId: REMOTE_WS.id })
+    assert.deepEqual(orca.calls.slice(-5), ['file open @env-1', 'terminal create @env-1', 'file open @env-1', 'terminal switch @env-1', 'terminal close @env-1'])
+    assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: REMOTE_WS.id, path: POINTER_7 }])
+    await mounted.deactivate()
+  }))
+
+test('when the workspace on screen fails, the linked one is next', () =>
+  withDir(async (dir) => {
+    const demo = { id: `repo-1::${dir}`, displayName: 'demo', path: dir, links: [PR_7] }
+    for (const box of [fakeOrca({ here: [demo], box: [REMOTE_WS], writes: false }), fakeOrca({ here: [demo], box: [] }), fakeOrca({ here: [demo], box: [REMOTE_WS], platform: 'win32' })]) {
+      const w = worker([box.route, ...quickRoutes(dir)], { host: pairedHost(REMOTE_WS, { demoDir: dir }), ...FAST })
+      const mounted = await w.mount()
+      assert.equal((await mounted.request('pr.openEditor', { repo: REPO, number: 7 })).workspaceId, demo.id)
+      // A terminal it opened never stays behind.
+      assert.equal(box.calls.filter((c) => c.startsWith('terminal create')).length, box.calls.filter((c) => c.startsWith('terminal close')).length)
+      await mounted.deactivate()
+    }
+  }))
+
+test('with neither, it asks: linked workspaces first, then the repo\'s, then the rest; the answer is where it opens', () =>
+  withDir((dir) =>
+    withDir(async (otherDir) => {
+      const linked = { ...REMOTE_WS, id: 'repo-8::/home/me/a', displayName: 'a', repoId: 'repo-8', links: [PR_7] }
+      const alsoLinked = { ...linked, id: 'repo-8::/home/me/b', displayName: 'b' }
+      const orca = fakeOrca({ box: [REMOTE_WS, linked, alsoLinked] })
+      const w = worker([orca.route, ...quickRoutes(dir, otherDir)], { host: pairedHost(null, { demoDir: dir, otherDir }), ...FAST })
+      const mounted = await w.mount()
+      const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+      assert.equal(out.opened, false)
+      assert.deepEqual(out.choices?.map((c) => [c.name, c.host, c.match]), [
+        ['a', 'box', 'linked'],
+        ['b', 'box', 'linked'],
+        ['demo', null, 'repo'],
+        ['project', 'box', 'repo'],
+        ['other', null, null]
+      ])
+      assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+
+      const remote = await mounted.request('pr.openEditor', { repo: REPO, number: 7, target: { workspaceId: REMOTE_WS.id, server: 'env-1' } })
+      assert.equal(remote.workspaceId, REMOTE_WS.id)
+      const local = await mounted.request('pr.openEditor', { repo: REPO, number: 7, target: { workspaceId: `repo-2::${otherDir}` } })
+      assert.equal(local.workspaceId, `repo-2::${otherDir}`)
+      // Only a workspace Orca knows, on a server it is paired with.
+      for (const target of [{ workspaceId: 'repo-x::/etc' }, { workspaceId: REMOTE_WS.id, server: 'env-2' }]) {
+        const bad = await mounted.request('pr.openEditor', { repo: REPO, number: 7, target })
+        assert.deepEqual([bad.opened, bad.choices], [false, undefined])
+      }
+
+      // Several PRs in a hub: asked once, then the same group opens where the person says.
+      const prs = [{ repo: REPO, number: 7 }, { repo: 'acme/other', number: 3 }]
+      const hub = await mounted.request('batch.open', { prs })
+      assert.deepEqual([hub.opened, hub.kind, hub.rest], [false, 'hub', prs])
+      assert.ok(hub.choices?.length)
+      const placed = await mounted.request('batch.open', { prs, target: { workspaceId: REMOTE_WS.id, server: 'env-1' } })
+      assert.deepEqual([placed.opened, placed.kind, placed.count], [true, 'hub', 2])
+      await mounted.deactivate()
+    })
+  ))
+
+test('a tab each: the ones already open stay, and only the rest wait for the answer', () =>
+  withDir(async (dir) => {
+    const demo = { id: `repo-1::${dir}`, displayName: 'demo', path: dir, links: [PR_7] }
+    const w = worker([fakeOrca({ here: [demo] }).route, ...quickRoutes(dir)], { host: pairedHost(null, { demoDir: dir }), ...FAST })
+    const mounted = await w.mount()
+    const prs = [7, 8, 9].map((number) => ({ repo: REPO, number }))
+    const out = await mounted.request('batch.open', { prs, mode: 'tabs' })
+    assert.deepEqual([out.opened, out.count, out.rest], [false, 1, prs.slice(1)])
+    const rest = await mounted.request('batch.open', { prs: out.rest!, mode: 'tabs', target: { workspaceId: demo.id } })
+    assert.deepEqual([rest.opened, rest.count], [true, 2])
+    await mounted.deactivate()
+  }))
+
+test('a command that has to ask leaves the question to the panel', () =>
+  withDir(async (dir) => {
+    const w = worker([[/^pbpaste ?$/, PR_7], fakeOrca().route, ...quickRoutes(dir)], { host: pairedHost(null, { demoDir: dir }), ...FAST })
+    const mounted = await w.mount()
+    await mounted.command('pr-review.openFromClipboard')
+    const pending = mounted.host.data().storage.pendingOpen as { ask?: boolean; prs?: unknown }
+    assert.deepEqual([pending.ask, pending.prs], [true, [{ repo: REPO, number: 7 }]])
+    assert.equal(paramsOf(mounted.host, 'notifications.show').length, 1)
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
+    await mounted.deactivate()
+  }))
+
+test('with no workspace anywhere, pr.openEditor says so and writes nothing', () =>
+  withDir(async (dir) => {
+    const remotePath = path.join(dir, 'project')
+    const host = noWorkspaceHost()
+    host.respond('workspace.readContext', { workspaceId: `repo-9::${remotePath}`, branch: 'main', displayName: 'project', terminals: [] })
+    // No `orca` command either.
+    const w = worker([], { host })
+    const mounted = await w.mount()
+    const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+    assert.deepEqual([out.opened, out.noWorkspace, out.choices], [false, true, undefined])
+    await assert.rejects(readFile(path.join(remotePath, POINTER_7), 'utf8'))
+    // The panel is told that the workspace is not on this machine.
+    const ctx = await mounted.request('repo.context')
+    assert.deepEqual(ctx.workspace, { id: `repo-9::${remotePath}`, name: 'project', path: null, branch: 'main', local: false })
+    await mounted.deactivate()
+  }))
+
 test('Open current branch PR finds the branch PR with gh and opens it in the focused workspace', () =>
   withDir(async (dir) => {
     const w = worker([[BRANCH_PR_ROUTE, BRANCH_PR_JSON], ...quickRoutes(dir)], {
@@ -2657,27 +2869,28 @@ test('isLocalDir: a path counts as local only when it is a folder on this comput
   })
 })
 
-test('an unlisted remote workspace (/home/...) is never local: the tab goes to the PR repo workspace, with no mkdir', () =>
+test('an unlisted remote workspace (/home/...) that no server answers for is never local: it asks, with no mkdir', () =>
   withDir(async (dir) => {
     const w = worker(quickRoutes(dir), { host: remoteFocusHost({ demoDir: dir }) })
     const mounted = await w.mount()
     // A list click with the default openLocation (`current`): the active workspace is remote.
     const out = await mounted.request('pr.openEditor', listOpenInput(REPO, 7))
-    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-1::${dir}` })
-    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [{ workspaceId: `repo-1::${dir}`, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json' }])
+    assert.equal(out.opened, false)
+    assert.deepEqual(out.choices?.map((c) => [c.name, c.match]), [['demo', 'repo'], ['other', null]])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
     assert.equal(await isLocalDir('/home/nobody-prr-test'), false, 'nothing was created for the remote path')
-    // The panel's context has no local workspace to show.
+    // The panel's context names it, but not as a local one.
     const ctx = await mounted.request('repo.context')
-    assert.equal(ctx.workspace, null)
+    assert.deepEqual([ctx.workspace?.local, ctx.workspace?.path], [false, null])
     assert.equal(ctx.current, null)
     // Opening a file in it is refused like any non-local workspace.
     await assert.rejects(mounted.request('code.open', { workspaceId: 'srv-repo::/home/nobody-prr-test/project', path: 'a.ts' }), hasCode('not_found'))
     await mounted.deactivate()
   }))
 
-test('an unlisted remote workspace falls back to the first local workspace, or to inline when there is none', async () => {
+test('an unlisted remote workspace never sends the tab to an unrelated local one by itself, and falls back to inline when there is none', async () => {
   await withDir(async (otherDir) => {
-    // No workspace of octo/demo: the first local one (acme/other) gets the tab.
+    // No workspace of octo/demo: the local one (acme/other) is offered, not used.
     const host = mockHost({
       results: {
         'workspace.readContext': { workspaceId: 'srv-repo::/home/nobody-prr-test/project', branch: 'feat', displayName: 'project', terminals: [] },
@@ -2689,7 +2902,8 @@ test('an unlisted remote workspace falls back to the first local workspace, or t
     const w = worker(quickRoutes('/nowhere', otherDir), { host })
     const mounted = await w.mount()
     const out = await mounted.request('pr.openEditor', listOpenInput(REPO, 7))
-    assert.deepEqual(out, { opened: true, path: '.orca-pr-review/octo__demo__pr-7.pr-review.json', workspaceId: `repo-2::${otherDir}` })
+    assert.deepEqual([out.opened, out.choices?.map((c) => c.workspaceId)], [false, [`repo-2::${otherDir}`]])
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open'), [])
     await mounted.deactivate()
   })
   // Only the remote workspace: no ENOTSUP, the panel shows the PR inline (`noWorkspace`).

@@ -21,6 +21,7 @@ import {
 } from '../shared/keys.ts'
 import { t } from '../shared/i18n.ts'
 import { CommandError, wslPath, type Runner } from './exec.ts'
+import type { PointerDrop } from './orcaCli.ts'
 
 export const EXCLUDE_LINE = `${POINTER_DIR}/`
 
@@ -85,6 +86,12 @@ export function pointerContent(ref: RepoRef, number: number, extra: { title?: st
   return `${JSON.stringify(pointer, null, 2)}\n`
 }
 
+/** The same file for a workspace on another machine, on one line. No title: it is the one part
+ *  someone else wrote, and the line goes through a shell. The tab reads it from GitHub anyway. */
+export function pointerDrop(ref: RepoRef, number: number, url?: string): PointerDrop {
+  return { name: pointerFileName(ref, number), json: JSON.stringify(JSON.parse(pointerContent(ref, number, { url }))) }
+}
+
 /** Writes (or keeps, when unchanged) the pointer file; answers its absolute and relative path. */
 export async function writePointer(options: {
   run: Runner
@@ -109,6 +116,10 @@ export async function writePointer(options: {
   if (!same) await writeFile(absPath, content, 'utf8')
   await ensureExcluded(options.run, options.git, options.workspacePath).catch(() => false)
   return { absPath, relPath: `${POINTER_DIR}/${name}` }
+}
+
+export function batchDrop(id: string, prs: BatchPr[]): PointerDrop {
+  return { name: batchFileName(id), json: JSON.stringify(JSON.parse(batchPointerText(id, prs))) }
 }
 
 /** Writes a group's pointer file (`.orca-pr-review/batch-<id>.pr-review.json`), the Batch Hub. */

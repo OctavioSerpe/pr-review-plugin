@@ -35,6 +35,7 @@ import { BatchSwitcher, repoChip } from './batchSwitcher.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { autosize, avatar, h, icon, relTime, replace, submitHint, submitOnModEnter } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
+import { openPrTab, openPrTabs } from './openTarget.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { defaultMergeMessage, prWebUrl } from './review.ts'
@@ -385,13 +386,13 @@ export class BatchView {
   private async openTab(p: BatchPr): Promise<void> {
     const pr = this.items.get(itemKey(batchPrSlug(p), p.number))?.pr
     try {
-      const out = await request('pr.openEditor', {
+      const out = await openPrTab({
         repo: batchPrSlug(p),
         number: p.number,
         prefer: 'repo',
         ...(pr ? { title: pr.title, url: pr.url } : {})
       })
-      if (!out.opened) toast(out.reason ?? t('panel.tabFailed'), 'error')
+      if (!out.opened && !out.asked) toast(out.reason ?? t('panel.tabFailed'), 'error')
     } catch (error) {
       toast(errorText(error), 'error')
     }
@@ -402,7 +403,8 @@ export class BatchView {
     const visible = this.visible()
     if (visible.length === 0) return
     try {
-      const out = await request('batch.open', { prs: visible.map(wire), mode: 'tabs' }, { timeoutMs: 120_000 })
+      const out = await openPrTabs({ prs: visible.map(wire), mode: 'tabs' })
+      if (out.asked) return
       if (!out.opened) toast(out.reason ?? t('panel.tabFailed'), 'error')
       else if (out.skipped) toast(t('batch.tabsCapped', { count: out.count, skipped: out.skipped }), 'info')
     } catch (error) {

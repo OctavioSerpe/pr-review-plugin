@@ -6,6 +6,7 @@ import { errorText, load, openExternal, request, save, themeButton, toast } from
 import { dateLocale, t } from '../shared/i18n.ts'
 import { AccountPicker } from './account.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
+import { openPrTab, openPrTabs } from './openTarget.ts'
 import { linkPlaceholders, linkState, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openBar.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, statusBadges } from './prView.ts'
@@ -112,19 +113,32 @@ export class PanelApp {
     this.prefs = { ...this.prefs, ...stored }
     this.render()
     // A command that found no local workspace hands its PR here: now, or on the next start.
-    orca.plugin.on('pr.open', ({ repo, number }) => {
+    orca.plugin.on('pr.open', (handed) => {
       void save(PENDING_OPEN_KEY, null)
-      this.showHandedPr(repo, number)
+      this.takeHanded(handed)
     })
     await this.loadContext(true)
     const onWorkspace = debounce(() => void this.loadContext(false), 350)
     orca.on('workspace.changed', () => onWorkspace())
-    const pending = await load<{ repo?: unknown; number?: unknown; at?: unknown } | null>(PENDING_OPEN_KEY, null)
+    const pending = await load<{ repo?: unknown; number?: unknown; at?: unknown; ask?: unknown; prs?: unknown } | null>(PENDING_OPEN_KEY, null)
     if (pending) {
       void save(PENDING_OPEN_KEY, null)
       const fresh = typeof pending.at === 'number' && Date.now() - pending.at < PENDING_OPEN_MAX_AGE_MS
-      if (fresh && typeof pending.repo === 'string' && typeof pending.number === 'number') this.showHandedPr(pending.repo, pending.number)
+      if (fresh && typeof pending.repo === 'string' && typeof pending.number === 'number') {
+        this.takeHanded({ repo: pending.repo, number: pending.number, ask: pending.ask === true, prs: Array.isArray(pending.prs) ? pending.prs : undefined })
+      }
     }
+  }
+
+  /** PRs a command could not place in a tab: ask where they go, or show the first one here. */
+  private takeHanded({ repo, number, ask, prs }: { repo: string; number: number; ask?: boolean; prs?: { repo: string; number: number }[] }): void {
+    const refs = (prs ?? [{ repo, number }]).flatMap((p): PrRefMatch[] => {
+      const ref = typeof p?.repo === 'string' ? parseRepoSlug(p.repo) : null
+      return ref && Number.isInteger(p.number) && p.number > 0 ? [{ ref, number: p.number }] : []
+    })
+    if (!ask || refs.length === 0) this.showHandedPr(repo, number)
+    else if (refs.length === 1) void this.openLink(refs[0].ref, refs[0].number)
+    else void this.openMany(refs)
   }
 
   private showHandedPr(repo: string, number: number): void {
@@ -146,9 +160,9 @@ export class PanelApp {
     this.setRepo(repo, false)
     this.activeNumber = number
     try {
-      const out = await request('pr.openEditor', { repo, number, prefer: 'repo' })
-      if (out.opened) return
-      toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
+      const out = await openPrTab({ repo, number, prefer: 'repo' }, true)
+      if (out.opened || out.asked === 'cancelled') return
+      if (!out.asked) toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
     } catch (error) {
       toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
     }
@@ -162,12 +176,13 @@ export class PanelApp {
     this.linkText = ''
     this.renderHead()
     try {
-      const out = await request('batch.open', { prs: refs.map((r) => ({ repo: repoSlug(r.ref), number: r.number })) }, { timeoutMs: 120_000 })
+      const out = await openPrTabs({ prs: refs.map((r) => ({ repo: repoSlug(r.ref), number: r.number })) }, true)
       if (out.opened) {
         if (out.skipped) toast(t('batch.tabsCapped', { count: out.count, skipped: out.skipped }), 'info')
         return
       }
-      toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
+      if (out.asked === 'cancelled') return
+      if (!out.asked) toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
     } catch (error) {
       toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
     }
@@ -317,9 +332,9 @@ export class PanelApp {
     this.markActive()
     if (!forceInline && this.prefs.openIn === 'tab') {
       try {
-        const out = await request('pr.openEditor', listOpenInput(repo, number, title, url))
-        if (out.opened) return
-        toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
+        const out = await openPrTab(listOpenInput(repo, number, title, url), true)
+        if (out.opened || out.asked === 'cancelled') return
+        if (!out.asked) toast(t('panel.tabFallback', { reason: out.reason ?? t('panel.tabFailed') }), 'info')
       } catch (error) {
         toast(t('panel.tabErrorFallback', { error: errorText(error) }), 'info')
       }
@@ -340,9 +355,9 @@ export class PanelApp {
         void this.loadPrs()
       },
       onOpenInTab: () => {
-        void request('pr.openEditor', { repo, number, prefer: 'repo' })
+        void openPrTab({ repo, number, prefer: 'repo' })
           .then((out) => {
-            if (!out.opened) toast(out.reason ?? t('panel.tabFailed'), 'error')
+            if (!out.opened && !out.asked) toast(out.reason ?? t('panel.tabFailed'), 'error')
           })
           .catch((error) => toast(errorText(error), 'error'))
       }

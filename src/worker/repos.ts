@@ -18,6 +18,8 @@ export interface WorkspaceRow {
 
 export const RECENT_KEY = 'recentRepos'
 const MAX_RECENT = 12
+/** The host of a workspace `workspace.list` does not name. Not null: Orca's null means this machine. */
+export const UNKNOWN_HOST = 'unknown'
 
 export function normalizeBranch(branch: string | null | undefined): string | null {
   if (!branch) return null
@@ -43,7 +45,9 @@ export async function isLocalDir(dir: string): Promise<boolean> {
 }
 
 /** Finds the `workspace.list` row for the id `workspace.readContext` gives. Orca ids look like
- *  `<repoId>::<path>`; match exactly, then by the path part, then by branch and name. */
+ *  `<repoId>::<path>`; match exactly, then by the path part. Branch and name decide only when the
+ *  id has no path: otherwise an unlisted workspace (on a paired Orca server) would pass for a local
+ *  one that shares its name and branch. */
 export function matchWorkspace(
   rows: WorkspaceRow[],
   context: { workspaceId?: string; branch?: string; displayName?: string } | null
@@ -61,6 +65,7 @@ export function matchWorkspace(
     }
     const loose = rows.find((r) => r.id.endsWith(id) || id.endsWith(r.id))
     if (loose) return loose
+    if (pathPart) return null
   }
   const branch = normalizeBranch(context.branch)
   const byBranch = rows.filter(
@@ -158,19 +163,18 @@ export class Repos {
     if (match) return match
     // Orca ids carry the path after `::`. A workspace the list misses may be on a paired remote
     // server, so its path only counts when it is a folder on this computer.
-    const id = context.workspaceId ?? ''
+    const id = context.workspaceId
+    if (!id) return null
     const sep = id.indexOf('::')
-    if (sep >= 0 && (await isLocalDir(id.slice(sep + 2)))) {
-      return {
-        id,
-        kind: 'worktree',
-        name: context.displayName,
-        path: id.slice(sep + 2),
-        branch: context.branch,
-        hostId: 'local'
-      }
+    const dir = sep >= 0 ? id.slice(sep + 2) : ''
+    return {
+      id,
+      kind: id.startsWith('folder:') ? 'folder' : 'worktree',
+      name: context.displayName,
+      path: dir,
+      branch: context.branch,
+      hostId: (await isLocalDir(dir)) ? 'local' : UNKNOWN_HOST
     }
-    return null
   }
 
   async recent(): Promise<string[]> {
