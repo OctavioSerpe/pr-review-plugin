@@ -30,6 +30,9 @@ test('file icons map languages by extension', () => {
     ['photo.JPEG', 'image'],
     ['Cargo.toml', 'config'],
     ['notes.txt', 'text'],
+    ['api-collections/sites/collection.bru', 'api'],
+    ['requests/users.http', 'api'],
+    ['api.rest', 'api'],
     ['bin/tool', 'file'],
     ['weird.xyz', 'file']
   ]

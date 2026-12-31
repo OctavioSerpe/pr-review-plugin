@@ -113,6 +113,7 @@ const CSS = String.raw`
   --fi-image: #188a7d;
   --fi-git: #e04a26;
   --fi-node: #3d8a33;
+  --fi-api: #d4572a;
   --fi-text: #6e7781;
   --fi-file: #7d8590;
   --fi-py-a: #3572a5;
@@ -200,6 +201,7 @@ const CSS = String.raw`
   --fi-image: #45c4b4;
   --fi-git: #f47a56;
   --fi-node: #6cc35f;
+  --fi-api: #f2865a;
   --fi-text: #9aa3ad;
   --fi-file: #8b929c;
   --fi-py-a: #5b9bd5;
@@ -441,7 +443,7 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .fk-js text { fill: #1f2328; }
 .fk-vue .ink { fill: #2c3e50; }
 .fk-py .a { fill: var(--fi-py-a); } .fk-py .b { fill: var(--fi-py-b); } .fk-py .eye { fill: var(--bg); }
-.fk-ts { --fi: var(--fi-ts); } .fk-js { --fi: var(--fi-js); } .fk-tsx { --fi: var(--fi-tsx); } .fk-jsx { --fi: var(--fi-jsx); } .fk-json { --fi: var(--fi-json); } .fk-yaml { --fi: var(--fi-yaml); } .fk-md { --fi: var(--fi-md); } .fk-mdx { --fi: var(--fi-mdx); } .fk-css { --fi: var(--fi-css); } .fk-scss { --fi: var(--fi-scss); } .fk-html { --fi: var(--fi-html); } .fk-xml { --fi: var(--fi-xml); } .fk-sql { --fi: var(--fi-sql); } .fk-sh { --fi: var(--fi-sh); } .fk-go { --fi: var(--fi-go); } .fk-rs { --fi: var(--fi-rs); } .fk-rb { --fi: var(--fi-rb); } .fk-java { --fi: var(--fi-java); } .fk-kt { --fi: var(--fi-kt); } .fk-swift { --fi: var(--fi-swift); } .fk-php { --fi: var(--fi-php); } .fk-c { --fi: var(--fi-c); } .fk-cpp { --fi: var(--fi-cpp); } .fk-cs { --fi: var(--fi-cs); } .fk-vue { --fi: var(--fi-vue); } .fk-svelte { --fi: var(--fi-svelte); } .fk-docker { --fi: var(--fi-docker); } .fk-config { --fi: var(--fi-config); } .fk-env { --fi: var(--fi-env); } .fk-lock { --fi: var(--fi-lock); } .fk-image { --fi: var(--fi-image); } .fk-git { --fi: var(--fi-git); } .fk-node { --fi: var(--fi-node); } .fk-text { --fi: var(--fi-text); } .fk-file { --fi: var(--fi-file); }
+.fk-ts { --fi: var(--fi-ts); } .fk-js { --fi: var(--fi-js); } .fk-tsx { --fi: var(--fi-tsx); } .fk-jsx { --fi: var(--fi-jsx); } .fk-json { --fi: var(--fi-json); } .fk-yaml { --fi: var(--fi-yaml); } .fk-md { --fi: var(--fi-md); } .fk-mdx { --fi: var(--fi-mdx); } .fk-css { --fi: var(--fi-css); } .fk-scss { --fi: var(--fi-scss); } .fk-html { --fi: var(--fi-html); } .fk-xml { --fi: var(--fi-xml); } .fk-sql { --fi: var(--fi-sql); } .fk-sh { --fi: var(--fi-sh); } .fk-go { --fi: var(--fi-go); } .fk-rs { --fi: var(--fi-rs); } .fk-rb { --fi: var(--fi-rb); } .fk-java { --fi: var(--fi-java); } .fk-kt { --fi: var(--fi-kt); } .fk-swift { --fi: var(--fi-swift); } .fk-php { --fi: var(--fi-php); } .fk-c { --fi: var(--fi-c); } .fk-cpp { --fi: var(--fi-cpp); } .fk-cs { --fi: var(--fi-cs); } .fk-vue { --fi: var(--fi-vue); } .fk-svelte { --fi: var(--fi-svelte); } .fk-docker { --fi: var(--fi-docker); } .fk-config { --fi: var(--fi-config); } .fk-env { --fi: var(--fi-env); } .fk-lock { --fi: var(--fi-lock); } .fk-image { --fi: var(--fi-image); } .fk-git { --fi: var(--fi-git); } .fk-node { --fi: var(--fi-node); } .fk-api { --fi: var(--fi-api); } .fk-text { --fi: var(--fi-text); } .fk-file { --fi: var(--fi-file); }
 
 /* ---------------- toasts & states ---------------- */
 .toasts { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; max-width: min(420px, calc(100vw - 24px)); }

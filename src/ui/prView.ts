@@ -2697,7 +2697,7 @@ export class PrView {
     )
   }
 
-  /** `All · Implementation · Tests · Docs · Scripts · Deps`: only the kinds this list has. */
+  /** `All · Implementation · Tests · Docs · Scripts · Collections · Seeds · Deps`: only the kinds this list has. */
   private categoryFilter(files: DiffFileWire[]): HTMLElement | null {
     const choices = filterChoices(summarizeDiffCategories(files))
     if (!choices) return null

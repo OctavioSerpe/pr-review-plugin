@@ -22,7 +22,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
 - **Batch Squash & Merge all (with per-PR breakdown & branch deletion):** merge every open PR of a Batch Hub in one go. A PR-by-PR breakdown ticks the ready ones, flags Draft, Failing checks, Conflicts and Changes requested, and lets each PR pick its own method, branch deletion and commit message. Merges run one by one with live progress, and a failure never stops the rest. Each row also has its own **Merge**.
 - **Batch PR Switcher:** inside a hub, `‹  2 / 8 · repo#412 ▾  ›` in the PR header moves to the previous or next PR, or opens a searchable list of the whole group to jump straight to any of them.
-- **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
+- **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, API collections (Bruno, Postman, Insomnia…), Seeds, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox gallery (`←` / `→` and thumbnails, like Linear), and Before/After previews of changed images.
@@ -168,23 +168,27 @@ Copy a message with several PR links, for example a Slack thread asking for revi
   - `Review requested · lu` while a review is asked for and not given yet, or `Review required` when GitHub requires one and nobody is assigned. When the repository wants more approvals than it has, the approvals show next to it.
   - `Conflicts` (red) when the PR conflicts with its base branch, and `💬 3` for review conversations not resolved yet.
   - The tooltip lists every reviewer and what they said. A review that was asked for again no longer counts. When the repository requires no review, GitHub leaves its review decision empty; the badges then follow the reviews themselves.
-- **Files changed** by kind: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated, each with its files and lines. Click a kind to open the Diff showing only those files; the chevron lists the files.
+- **Files changed** by kind: Implementation, Tests, Documentation, Scripts & config, API collections, Seeds, and Dependencies & generated, each with its files and lines. Click a kind to open the Diff showing only those files; the chevron lists the files.
 
 ## Net Lines: Implementation vs Tests, Docs, Scripts and Dependencies
 
 Like Linear, the size of a PR is the code you actually have to review. Every changed file falls into one kind, the first that matches:
 
 1. **Dependencies & generated:** lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `uv.lock`, `*.lock`…), snapshots (`*.snap`) generated files (`*.gen.ts`, `routeTree.gen.ts`, `*.generated.*`, `*.min.js`, `dist/`, `build/`, `__generated__/`) and an ORM's migration metadata (Drizzle's `migrations/meta/` and `drizzle/meta/` snapshots and `_journal.json`, `*_snapshot.json`, Prisma's `migration_lock.toml` and `prisma/generated/`, Rails' `db/schema.rb` and `db/structure.sql`). The migrations themselves (`*.sql`) stay implementation.
-2. **Tests:** `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`, `*.e2e.*`, `*.stories.*`, and `__tests__/`, `__mocks__/`, `test/`, `tests/`, `e2e/`, `cypress/`, `playwright/` and `fixtures/` folders.
-3. **Documentation:** `*.md`, `*.mdx`, `*.txt`, `*.rst`, `docs/` and `doc/`, `README`, `CHANGELOG`, `LICENSE`, `CONTRIBUTING`, `AGENTS.md` and `CLAUDE.md`.
-4. **Scripts & config:** `scripts/`, `bin/`, `.github/` and other CI folders, shell scripts, `Makefile`, `Dockerfile`, `*.config.*`, `tsconfig.json`, `package.json`, dotfiles such as `.eslintrc` or `.env*`, and hosting and monorepo config (`vercel.json`, `turbo.json`, `orca-plugin.json`…).
-5. **Implementation:** everything else.
+2. **API collections:** Bruno (`*.bru`, `bruno.json`, `opencollection.yml`), Postman (`*.postman_collection.json`, `*.postman_environment.json`, `*.postman_globals.json`, JSON in `postman/`), Insomnia (`*.insomnia.json`, `insomnia/`), Thunder Client (`thunder-collection_*.json`, `thunder-tests/`), Hoppscotch, HTTP Client / REST Client files (`*.http`, `*.rest`), and the request files in any `api-collections/` folder.
+3. **Tests:** `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`, `*.e2e.*`, `*.stories.*`, and `__tests__/`, `__mocks__/`, `test/`, `tests/`, `e2e/`, `cypress/`, `playwright/` and `fixtures/` folders.
+4. **Documentation:** `*.md`, `*.mdx`, `*.txt`, `*.rst`, `docs/` and `doc/`, `README`, `CHANGELOG`, `LICENSE`, `CONTRIBUTING`, `AGENTS.md` and `CLAUDE.md`.
+5. **Seeds:** `seed/`, `seeds/`, `seeder/` and `seeders/` folders, and `seed.*` (`prisma/seed.ts`, `supabase/seed.sql`), `*.seed.*`, `seed-*.*`, `seed_*.*`, `*-seed.*` and `*_seed.*` files. A seed's own tests stay tests.
+6. **Scripts & config:** `scripts/`, `bin/`, `.github/` and other CI folders, shell scripts, `Makefile`, `Dockerfile`, `*.config.*`, `tsconfig.json`, `package.json`, dotfiles such as `.eslintrc` or `.env*`, and hosting and monorepo config (`vercel.json`, `turbo.json`, `orca-plugin.json`…).
+7. **Implementation:** everything else.
+
+API collections and seeds only show up (in the hover card, the Overview and the Diff filter) when the PR has them.
 
 - **Where:** the PR header, the Batch Hub rows, the Batch Hub's sum of the PRs on screen, and the PR list in the sidebar.
 - **What it shows:** the implementation lines (`+142 −38`). A dotted underline means the PR also changes other kinds of files. A PR with no implementation at all shows its real total with a quiet tag (`+45 −6 docs`).
 - **Narrow Batch Hub** (the chat open beside it): the lines move to the row's second line, after the author and time (`alice · 5 hr. ago · +142 −38`), so they never disappear and the row's hover buttons never cover them.
 - **Hover (or focus) it** for a card with one row per kind (files, `+additions`, `−deletions`) and the **Total**. It stays inside the window in dark and light themes.
-- **Diff filter:** `All · Implementation · Tests · Docs · Scripts · Deps` in the Diff toolbar, with only the kinds the PR has, to review the implementation first. The Overview's **Files changed** opens the Diff with a kind already picked.
+- **Diff filter:** `All · Implementation · Tests · Docs · Scripts · Collections · Seeds · Deps` in the Diff toolbar, with only the kinds the PR has, to review the implementation first. The Overview's **Files changed** opens the Diff with a kind already picked.
 - **No extra GitHub calls:** the lines come with the queries the plugin already makes (the Batch Hub's GraphQL query reads the first 100 files of each PR, and the 5-minute cache still applies). When a PR has more than 100 files the card says the breakdown covers the first 100; once a PR's diff has loaded, its header counts every file.
 
 ## Failed CI Logs & "Ask Agent Why It Failed"

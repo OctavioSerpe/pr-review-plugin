@@ -1,11 +1,12 @@
 // What kind of change each file is (the way Linear splits "Files changed"): the real
-// implementation, or tests, docs, scripts & config, and dependencies & generated files. Pure and
+// implementation, or tests, docs, scripts & config, API collections (Bruno, Postman, Insomnia…),
+// database seeds and dependencies & generated files. Pure and
 // shared: the worker sums a PR's files into `DiffStats`, frames classify the diff they show.
 
-export type FileCategory = 'implementation' | 'tests' | 'docs' | 'scripts' | 'dependencies'
+export type FileCategory = 'implementation' | 'tests' | 'docs' | 'scripts' | 'collections' | 'seeds' | 'dependencies'
 
 /** Display order: the lines to review first, then everything else. */
-export const CATEGORY_ORDER: readonly FileCategory[] = ['implementation', 'tests', 'docs', 'scripts', 'dependencies']
+export const CATEGORY_ORDER: readonly FileCategory[] = ['implementation', 'tests', 'docs', 'scripts', 'collections', 'seeds', 'dependencies']
 
 export interface CategoryStat {
   files: number
@@ -108,6 +109,24 @@ const SCRIPT_EXT_RE = /\.(sh|bash|zsh|fish|ps1|psm1|bat|cmd)$/
 const CONFIG_BASE_RE =
   /^(makefile|gnumakefile|codeowners|justfile|procfile|containerfile|dockerfile([._-][^/]*)?|[^/]+\.dockerfile|docker-compose[^/]*|compose\.ya?ml|[^/]+\.config\.[^/]+|tsconfig[^/]*\.json|jsconfig[^/]*\.json|package\.json|\.eslintrc[^/]*|\.eslintignore|\.prettierrc[^/]*|\.prettierignore|\.stylelintrc[^/]*|\.babelrc[^/]*|\.browserslistrc|\.gitignore|\.gitattributes|\.gitmodules|\.dockerignore|\.editorconfig|\.nvmrc|\.node-version|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.env[^/]*|vercel\.json|firebase\.json|netlify\.toml|fly\.toml|turbo\.json|nx\.json|lerna\.json|biome\.jsonc?|renovate\.json5?|deno\.jsonc?|bunfig\.toml|orca-plugin\.json|pyproject\.toml|setup\.cfg|setup\.py|tox\.ini|go\.mod|go\.work|cargo\.toml|gemfile|pipfile|podfile|composer\.json|pubspec\.yaml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|pom\.xml)$/
 
+/** API client collections by file name: Bruno (`*.bru`, `bruno.json`, `opencollection.yml`),
+ *  Postman exports, Insomnia exports, Thunder Client and HTTP Client / REST Client files. */
+const COLLECTION_BASE_RE =
+  /\.(bru|http|rest)$|^bruno\.json$|^opencollection\.ya?ml$|\.postman_(collection|environment|globals)\.json$|\.insomnia\.(json|ya?ml)$|^thunder-(collection|environment)_[^/]*\.json$|\.hoppscotch\.json$/
+/** Folders an API client keeps its collections in, and the data files in them. */
+const COLLECTION_DIRS = new Set(['api-collections', 'postman', '.postman', 'insomnia', '.insomnia', 'hoppscotch', 'thunder-tests'])
+const COLLECTION_DIR_EXT_RE = /\.(bru|json|http|rest|ya?ml)$/
+
+function isApiCollection(dirs: readonly string[], lower: string): boolean {
+  if (COLLECTION_BASE_RE.test(lower)) return true
+  return COLLECTION_DIR_EXT_RE.test(lower) && dirs.some((d) => COLLECTION_DIRS.has(d))
+}
+
+/** Database seed data and seeders: `seeds/`, `seeders/` (Laravel, Sequelize, Knex…), and
+ *  `seed.ts` / `seed.sql` (Prisma, Supabase), `users.seed.ts`, `seed-users.sql`, `demo_seed.rb`. */
+const SEED_DIRS = new Set(['seed', 'seeds', 'seeder', 'seeders'])
+const SEED_BASE_RE = /^seeds?\.[^/]+$|\.seeds?\.[^/]+$|^seed[-_][^/]*\.[^./]+$|[-_]seeds?\.[^./]+$/
+
 function parts(path: string): { dirs: string[]; base: string; lower: string } {
   const segments = path.replace(/\\/g, '/').split('/').filter(Boolean)
   const base = segments.pop() ?? ''
@@ -115,14 +134,19 @@ function parts(path: string): { dirs: string[]; base: string; lower: string } {
 }
 
 /** The category of one changed file, from its repo-relative path. First match wins:
- *  dependencies & generated, tests, docs, scripts & config, then implementation. */
+ *  dependencies & generated, API collections, tests, docs, seeds, scripts & config, then
+ *  implementation. Collections come before tests and config: a Bruno `bruno.json` or a request
+ *  under `tests/` is still a collection, never a manifest or a test. Seeds come after tests and
+ *  docs (`seed.test.ts` is a test, `seeds/README.md` docs) and before scripts (`scripts/seed.ts`). */
 export function fileCategory(path: string): FileCategory {
   const { dirs, base, lower } = parts(path)
   if (!lower) return 'implementation'
   if (LOCKFILES.has(lower) || GENERATED_RE.test(lower) || dirs.some((d) => GENERATED_DIRS.has(d)) || isOrmGenerated(dirs, lower)) return 'dependencies'
+  if (isApiCollection(dirs, lower)) return 'collections'
   if (TEST_BASE_RE.test(lower) || TEST_CLASS_RE.test(base) || dirs.some((d) => TEST_DIRS.has(d))) return 'tests'
   const configTxt = CONFIG_TXT_RE.test(lower)
   if (!configTxt && (DOC_EXT_RE.test(lower) || DOC_BASE_RE.test(lower) || dirs.some((d) => DOC_DIRS.has(d)))) return 'docs'
+  if (SEED_BASE_RE.test(lower) || dirs.some((d) => SEED_DIRS.has(d))) return 'seeds'
   if (configTxt || SCRIPT_EXT_RE.test(lower) || CONFIG_BASE_RE.test(lower) || dirs.some((d) => SCRIPT_DIRS.has(d))) return 'scripts'
   // `bin/` holds scripts, except a Rust crate's `src/bin/` (real binaries).
   if (dirs.some((d, i) => d === 'bin' && dirs[i - 1] !== 'src')) return 'scripts'

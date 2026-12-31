@@ -300,8 +300,8 @@ export function hiddenBefore(hunks: DiffHunk[]): number[] {
   })
 }
 
-/** A PR's files by kind (implementation, tests, docs, scripts & config, dependencies), in
- *  display order, as the overview's "Files changed" lists them. */
+/** A PR's files by kind (implementation, tests, docs, scripts & config, API collections,
+ *  seeds, dependencies), in display order, as the overview's "Files changed" lists them. */
 export function groupFiles<T extends { path: string; additions: number; deletions: number }>(
   files: T[]
 ): { group: FileCategory; files: T[]; additions: number; deletions: number }[] {

@@ -165,6 +165,131 @@ test('scripts & config: scripts folders, shell scripts, CI, build and tool confi
   })
 })
 
+test('API collections: Bruno, Postman, Insomnia, Thunder Client, Hoppscotch and .http / .rest files', () => {
+  expect({
+    // Bruno
+    'api-collections/sites/bruno.json': 'collections',
+    'api-collections/sites/collection.bru': 'collections',
+    'api-collections/sites/environments/local.bru': 'collections',
+    'api-collections/sites/Sites/Create site.bru': 'collections',
+    'bruno/users/get-user.bru': 'collections',
+    'collection.bru': 'collections',
+    'bruno.json': 'collections',
+    'api/opencollection.yml': 'collections',
+    'api/opencollection.yaml': 'collections',
+    // Anything an api-collections/ folder holds, at any depth.
+    'api-collections/payments/v2/refunds.json': 'collections',
+    'api-collections/payments/env.yaml': 'collections',
+    'tools/api-collections/sample.http': 'collections',
+    // Postman
+    'Kaizer.postman_collection.json': 'collections',
+    'qa/staging.postman_environment.json': 'collections',
+    'workspace.postman_globals.json': 'collections',
+    'postman/collections/sites.json': 'collections',
+    '.postman/api.json': 'collections',
+    // Insomnia
+    'insomnia/workspace.json': 'collections',
+    '.insomnia/ApiSpec/spec.yaml': 'collections',
+    'export.insomnia.json': 'collections',
+    // Thunder Client
+    'thunder-tests/thunderclient.json': 'collections',
+    'thunder-tests/collections/tc_col_sites.json': 'collections',
+    'thunder-collection_Sites.json': 'collections',
+    // Hoppscotch
+    'hoppscotch/sites.json': 'collections',
+    // HTTP Client / REST Client, even beside tests or docs.
+    'requests/users.http': 'collections',
+    'api.rest': 'collections',
+    'tests/smoke.http': 'collections',
+    'docs/examples.http': 'collections'
+  })
+})
+
+test('API collections never take a lockfile, a README or plain JSON elsewhere', () => {
+  expect({
+    'package-lock.json': 'dependencies',
+    'api-collections/package-lock.json': 'dependencies',
+    'api-collections/README.md': 'docs',
+    'package.json': 'scripts',
+    'tsconfig.json': 'scripts',
+    'src/data/postman.json': 'implementation',
+    'src/fixtures-api/users.json': 'implementation',
+    'src/http/client.ts': 'implementation',
+    'src/postman/client.ts': 'implementation'
+  })
+})
+
+test('a PR with a Bruno collection counts only its code as implementation', () => {
+  const stats = summarizeDiffCategories([
+    F('src/sites/create.ts', 120, 10),
+    F('api-collections/sites/bruno.json', 9, 0),
+    F('api-collections/sites/collection.bru', 4, 0),
+    F('api-collections/sites/environments/local.bru', 7, 0),
+    F('api-collections/sites/Sites/Create site.bru', 30, 0),
+    F('Sites.postman_collection.json', 200, 0),
+    F('qa.postman_environment.json', 12, 0),
+    F('insomnia/workspace.json', 50, 0),
+    F('thunder-tests/thunderclient.json', 40, 0),
+    F('requests/sites.http', 15, 2),
+    F('requests/sites.rest', 5, 1)
+  ])
+  assert.deepEqual(stats.net, { files: 1, additions: 120, deletions: 10 })
+  assert.deepEqual(stats.byCategory.collections, { files: 10, additions: 372, deletions: 3 })
+  assert.deepEqual(presentCategories(stats), ['implementation', 'collections'])
+  assert.equal(headlineStat(stats, { additions: 0, deletions: 0 }).partial, true)
+  assert.match(diffStatsLine(stats), /collections \+372 −3 \(10 files\)/)
+})
+
+test('a collections-only PR is tagged as collections, and a PR without any shows no collections', () => {
+  const only = summarizeDiffCategories([F('api-collections/sites/Get site.bru', 20, 4), F('api-collections/sites/bruno.json', 9, 0)])
+  assert.equal(only.isNonImplOnly, true)
+  assert.equal(only.dominant, 'collections')
+  assert.deepEqual(headlineStat(only, { additions: 0, deletions: 0 }), { additions: 29, deletions: 4, tag: 'collections', partial: false })
+  const none = summarizeDiffCategories([F('src/a.ts', 3, 1), F('README.md', 2, 0)])
+  assert.equal(none.byCategory.collections, undefined)
+  assert.equal(presentCategories(none).includes('collections'), false)
+})
+
+test('seeds: seed folders and seed files, never their tests or docs', () => {
+  expect({
+    'src/db/seeds/users.ts': 'seeds',
+    'db/seed/plans.sql': 'seeds',
+    'prisma/seeds/gyms.ts': 'seeds',
+    'database/seeders/DatabaseSeeder.php': 'seeds',
+    'db/seeder/index.js': 'seeds',
+    'prisma/seed.ts': 'seeds',
+    'supabase/seed.sql': 'seeds',
+    'db/seed.js': 'seeds',
+    'db/seeds.rb': 'seeds',
+    'src/db/users.seed.ts': 'seeds',
+    'scripts/seed-demo.ts': 'seeds',
+    'db/seed_plans.sql': 'seeds',
+    'db/demo-seed.json': 'seeds',
+    'db/demo_seed.rb': 'seeds',
+    'scripts/seed.ts': 'seeds',
+    // Tests of seeds stay tests; docs stay docs; generated stays generated.
+    'prisma/seed.test.ts': 'tests',
+    'src/db/users.seed.spec.ts': 'tests',
+    'src/db/seeds/__tests__/users.ts': 'tests',
+    'db/seeds/README.md': 'docs',
+    'node_modules/pkg/seed.js': 'dependencies',
+    // Look-alikes are implementation.
+    'src/seedling.ts': 'implementation',
+    'src/garden/seedBank.ts': 'implementation',
+    'src/db/client.ts': 'implementation'
+  })
+})
+
+test('a PR with a big seed counts only its code as implementation', () => {
+  const stats = summarizeDiffCategories([F('src/gyms/plans.ts', 40, 5), F('prisma/seed.ts', 900, 0), F('src/db/seeds/plans.sql', 300, 20), F('prisma/seed.test.ts', 30, 0)])
+  assert.deepEqual(stats.net, { files: 1, additions: 40, deletions: 5 })
+  assert.deepEqual(stats.byCategory.seeds, { files: 2, additions: 1200, deletions: 20 })
+  assert.deepEqual(presentCategories(stats), ['implementation', 'tests', 'seeds'])
+  const seedsOnly = summarizeDiffCategories([F('supabase/seed.sql', 50, 2)])
+  assert.equal(seedsOnly.dominant, 'seeds')
+  assert.equal(summarizeDiffCategories([F('src/a.ts', 1, 0)]).byCategory.seeds, undefined)
+})
+
 test('everything else is implementation, including look-alikes', () => {
   expect({
     'src/worker.ts': 'implementation',

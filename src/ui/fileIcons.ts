@@ -36,6 +36,7 @@ export type FileKind =
   | 'image'
   | 'git'
   | 'node'
+  | 'api'
   | 'text'
   | 'file'
 
@@ -114,7 +115,11 @@ const EXT: Record<string, FileKind> = {
   txt: 'text',
   rst: 'text',
   log: 'text',
-  lock: 'lock'
+  lock: 'lock',
+  // API client requests: Bruno, HTTP Client / REST Client.
+  bru: 'api',
+  http: 'api',
+  rest: 'api'
 }
 
 const LOCK_FILES = new Set([
@@ -271,6 +276,8 @@ const DRAW: Record<FileKind, string> = {
     `<circle ${S} stroke-width="1.3" cx="4.6" cy="3.8" r="1.6"/><circle ${S} stroke-width="1.3" cx="4.6" cy="12.2" r="1.6"/><circle ${S} stroke-width="1.3" cx="11.4" cy="6" r="1.6"/>` +
     `<path ${S} stroke-width="1.3" d="M4.6 5.4v5.2M11.4 7.6c0 2.3-2.1 2.6-4.3 3.1-1 .2-1.8.7-2.2 1.3"/>`,
   node: `<path ${S} stroke-width="1.3" d="M8 1.6 13.6 4.8v6.4L8 14.4 2.4 11.2V4.8z"/><path ${S} stroke-width="1.3" d="M6.3 10.3V6.4c0-.4.4-.5.6-.2l2.2 3.4c.2.3.6.2.6-.2V5.7"/>`,
+  // Two arrows: a request out, a response back.
+  api: `<path ${S} stroke-width="1.4" d="M2.4 5.4h10.2M10.2 3l2.4 2.4-2.4 2.4M13.6 10.6H3.4M5.8 8.2l-2.4 2.4 2.4 2.4"/>`,
   text: DOC + `<path ${S} stroke-width="1.2" d="M5.4 8.4h5.2M5.4 10.9h3.6"/>`,
   file: DOC
 }

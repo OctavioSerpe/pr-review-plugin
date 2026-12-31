@@ -11,6 +11,8 @@ const LABEL: Record<FileCategory, MessageKey> = {
   tests: 'cat.tests',
   docs: 'cat.docs',
   scripts: 'cat.scripts',
+  collections: 'cat.collections',
+  seeds: 'cat.seeds',
   dependencies: 'cat.dependencies'
 }
 const SHORT: Record<FileCategory, MessageKey> = {
@@ -18,6 +20,8 @@ const SHORT: Record<FileCategory, MessageKey> = {
   tests: 'catShort.tests',
   docs: 'catShort.docs',
   scripts: 'catShort.scripts',
+  collections: 'catShort.collections',
+  seeds: 'catShort.seeds',
   dependencies: 'catShort.dependencies'
 }
 const TAG: Record<FileCategory, MessageKey> = {
@@ -25,6 +29,8 @@ const TAG: Record<FileCategory, MessageKey> = {
   tests: 'catTag.tests',
   docs: 'catTag.docs',
   scripts: 'catTag.scripts',
+  collections: 'catTag.collections',
+  seeds: 'catTag.seeds',
   dependencies: 'catTag.dependencies'
 }
 
