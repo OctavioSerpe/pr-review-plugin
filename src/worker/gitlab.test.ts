@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import type { RunOptions, Runner } from './exec.ts'
-import { GitLab, gitLabDiffStats, reviewStateOf, unresolvedCount } from './gitlab.ts'
+import type { GitHub } from './github.ts'
+import { CodeHost, GitLab, gitLabDiffStats, isDraftMergeError, reviewStateOf, unresolvedCount } from './gitlab.ts'
 
 const ref = { host: 'gitlab.com', owner: 'platform/backend', repo: 'service' }
 
@@ -123,7 +124,8 @@ function fakeGlab(routes: Record<string, unknown>) {
     calls.push({ endpoint, method, ...(options?.input !== undefined ? { input: options.input } : {}) })
     const key = Object.keys(routes).find((k) => k === `${method} ${endpoint}` || k === endpoint || (k.endsWith('*') && endpoint.startsWith(k.slice(0, -1))))
     if (!key) throw new Error(`unexpected ${method} ${endpoint}`)
-    const value = routes[key]
+    const route = routes[key]
+    const value = typeof route === 'function' ? (route as () => unknown)() : route
     if (value instanceof Error) throw value
     return { stderr: '', stdout: typeof value === 'string' ? value : JSON.stringify(value) }
   }
@@ -251,4 +253,61 @@ test('GitLab remembers who is signed in per host', async () => {
   assert.equal(await gitlab.viewer(ref), 'alice')
   assert.equal(await gitlab.viewer(ref), 'alice')
   assert.equal(calls.length, 1)
+})
+
+function gitLabHost(gitlab: GitLab): CodeHost {
+  return new CodeHost({ github: {} as GitHub, gitlab, isGitLab: async () => true })
+}
+
+test('merging a draft MR marks it ready through mergeRequestSetDraft, then merges', async () => {
+  const { gitlab, calls } = fakeGlab({
+    graphql: { data: { mergeRequestSetDraft: { errors: [] } } },
+    [`PUT ${MR}/merge`]: { state: 'merged' }
+  })
+  await gitLabHost(gitlab).merge(ref, 42, { method: 'squash', isDraft: true })
+  assert.deepEqual(calls.map((c) => c.endpoint), ['graphql', `${MR}/merge`])
+  const ready = JSON.parse(calls[0].input ?? '{}') as { variables: Record<string, unknown> }
+  assert.deepEqual(ready.variables, { projectPath: 'platform/backend/service', iid: '42', draft: false })
+  assert.equal((JSON.parse(calls[1].input ?? '{}') as { squash?: boolean }).squash, true)
+})
+
+test('a merge GitLab refuses because the MR is still a draft marks it ready once and merges again', async () => {
+  let draft = true
+  let merges = 0
+  const { gitlab, calls } = fakeGlab({
+    graphql: () => ((draft = false), { data: { mergeRequestSetDraft: { errors: [] } } }),
+    [`PUT ${MR}/merge`]: () => (++merges === 1 ? new Error('glab: 405 Method Not Allowed (HTTP 405)') : { state: 'merged' }),
+    [`GET ${MR}`]: () => ({ iid: 42, title: 'Cache', state: 'opened', draft }),
+    [`${MR}/changes`]: { changes: [] },
+    [`${MR}/reviewers`]: [],
+    [`${MR}/approvals`]: { approvals_left: 0, approved_by: [] },
+    [`${MR}/discussions?per_page=100`]: []
+  })
+  // The UI's copy said it was not a draft: the bare 405 sends it to read the MR again.
+  await gitLabHost(gitlab).merge(ref, 42, { method: 'merge' })
+  const writes = calls.filter((c) => c.endpoint === 'graphql' || c.endpoint === `${MR}/merge`).map((c) => c.endpoint)
+  assert.deepEqual(writes, [`${MR}/merge`, 'graphql', `${MR}/merge`])
+  assert.equal(merges, 2)
+
+  // Refused for another reason (not a draft): no ready, no second merge.
+  merges = 0
+  const other = fakeGlab({
+    [`PUT ${MR}/merge`]: () => (++merges, new Error('glab: 405 Method Not Allowed (HTTP 405)')),
+    [`GET ${MR}`]: { iid: 42, title: 'Cache', state: 'opened', draft: false, has_conflicts: true },
+    [`${MR}/changes`]: { changes: [] },
+    [`${MR}/reviewers`]: [],
+    [`${MR}/approvals`]: { approvals_left: 0, approved_by: [] },
+    [`${MR}/discussions?per_page=100`]: []
+  })
+  await assert.rejects(gitLabHost(other.gitlab).merge(ref, 42, { method: 'merge' }), /405/)
+  assert.equal(merges, 1)
+  assert.equal(other.calls.some((c) => c.endpoint === 'graphql'), false)
+})
+
+test('draft merge errors: GitHub and GitLab wording, not other refusals', () => {
+  assert.equal(isDraftMergeError(new Error('GraphQL: Pull Request is still a draft (mergePullRequest)')), true)
+  assert.equal(isDraftMergeError({ message: 'failed', stderr: 'merge request cannot be merged while in draft' }), true)
+  assert.equal(isDraftMergeError(new Error('Merge request is a Work in Progress')), true)
+  assert.equal(isDraftMergeError(new Error('Pull request is not mergeable: the merge commit cannot be cleanly created')), false)
+  assert.equal(isDraftMergeError(null), false)
 })

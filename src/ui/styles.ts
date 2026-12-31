@@ -1349,6 +1349,9 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bm-one .bm-row { border: 0; padding: 0; background: none; }
 .bm-row.on { background: color-mix(in srgb, var(--merge) 4%, var(--bg)); }
 .bm-row.merging, .bm-row.waiting { background: var(--surface); }
+.bm-draft-note { margin-top: 2px; padding: 3px 8px; font-size: 11.5px; align-self: flex-start; }
+.bm-row:not(.on) .bm-draft-note { display: none; }
+.bm-one .bm-row .bm-draft-note { display: flex; flex-basis: 100%; margin-top: 4px; }
 .bm-row.merged { background: color-mix(in srgb, var(--purple) 6%, var(--bg)); }
 .bm-row.error { background: color-mix(in srgb, var(--red) 5%, var(--bg)); }
 .bm-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }

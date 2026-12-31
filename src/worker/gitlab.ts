@@ -752,7 +752,7 @@ export interface PullRequestProvider {
   mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal, number?: number): Promise<string | null>
   parentOf(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string | null>
   searchCode(ref: RepoRef, symbol: string, signal?: AbortSignal): Promise<string[]>
-  merge(ref: RepoRef, number: number, options: { method: MergeMethod; deleteBranch?: boolean; subject?: string; body?: string; headOid?: string }): Promise<void>
+  merge(ref: RepoRef, number: number, options: MergeOptions): Promise<void>
   comment(ref: RepoRef, number: number, body: string): Promise<string | null>
   inlineComment(ref: RepoRef, number: number, commitId: string, comment: InlineCommentInput): Promise<string | null>
   submitReview(ref: RepoRef, number: number, review: { commitId: string; event: ReviewEvent; body: string; comments: InlineCommentInput[] }): Promise<{ url: string | null; state: string }>
@@ -764,6 +764,22 @@ export interface PullRequestProvider {
   deleteComment(ref: RepoRef, kind: CommentKind, id: number, number?: number): Promise<void>
   /** Draft, or ready for review. */
   setDraft(ref: RepoRef, number: number, draft: boolean): Promise<void>
+}
+
+export interface MergeOptions {
+  method: MergeMethod
+  deleteBranch?: boolean
+  subject?: string
+  body?: string
+  headOid?: string
+}
+
+/** A merge the code host refused because the PR is still a draft (`gh pr merge`: "Pull Request is
+ *  still a draft"; GitLab: "draft" / "work in progress"). */
+export function isDraftMergeError(error: unknown): boolean {
+  const e = error as { message?: unknown; stderr?: unknown } | null
+  const text = `${typeof e?.message === 'string' ? e.message : ''}\n${typeof e?.stderr === 'string' ? e.stderr : ''}`
+  return /\bdraft\b|work in progress/i.test(text)
 }
 
 export type HostApi = { kind: 'github'; api: GitHub } | { kind: 'gitlab'; api: GitLab }
@@ -802,7 +818,31 @@ export class CodeHost implements PullRequestProvider {
   mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal, number?: number) { return this.provider(ref).then((provider) => provider.mergeBase(ref, base, head, signal, number)) }
   parentOf(ref: RepoRef, sha: string, signal?: AbortSignal) { return this.provider(ref).then((provider) => provider.parentOf(ref, sha, signal)) }
   searchCode(ref: RepoRef, symbol: string, signal?: AbortSignal) { return this.provider(ref).then((provider) => provider.searchCode(ref, symbol, signal)) }
-  merge(ref: RepoRef, number: number, options: { method: MergeMethod; deleteBranch?: boolean; subject?: string; body?: string; headOid?: string }) { return this.provider(ref).then((provider) => provider.merge(ref, number, options)) }
+  /** Merges; a draft (`isDraft`, as the UI last read it) is marked ready for review first. When the
+   *  host still refuses because the PR is a draft (the UI's copy was stale), it is marked ready
+   *  once and the merge runs again. */
+  async merge(ref: RepoRef, number: number, options: MergeOptions & { isDraft?: boolean }): Promise<void> {
+    const host = await this.forRef(ref)
+    const provider: PullRequestProvider = host.api
+    const { isDraft, ...rest } = options
+    if (isDraft === true) await provider.setDraft(ref, number, false)
+    try {
+      await provider.merge(ref, number, rest)
+    } catch (error) {
+      if (isDraft === true || !(await this.refusedAsDraft(host, ref, number, error))) throw error
+      await provider.setDraft(ref, number, false)
+      await provider.merge(ref, number, rest)
+    }
+  }
+
+  /** Whether a failed merge failed because the PR is a draft: GitHub says so; GitLab's merge
+   *  endpoint answers a bare 405/422, so its MR is read again to tell. */
+  private async refusedAsDraft(host: HostApi, ref: RepoRef, number: number, error: unknown): Promise<boolean> {
+    if (isDraftMergeError(error)) return true
+    if (host.kind !== 'gitlab') return false
+    const pr = await host.api.summary(ref, number).catch(() => null)
+    return pr?.state === 'OPEN' && pr.isDraft
+  }
   comment(ref: RepoRef, number: number, body: string) { return this.provider(ref).then((provider) => provider.comment(ref, number, body)) }
   inlineComment(ref: RepoRef, number: number, commitId: string, comment: InlineCommentInput) { return this.provider(ref).then((provider) => provider.inlineComment(ref, number, commitId, comment)) }
   submitReview(ref: RepoRef, number: number, review: { commitId: string; event: ReviewEvent; body: string; comments: InlineCommentInput[] }) { return this.provider(ref).then((provider) => provider.submitReview(ref, number, review)) }

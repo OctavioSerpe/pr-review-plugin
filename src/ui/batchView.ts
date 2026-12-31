@@ -767,6 +767,8 @@ export class BatchView {
         deleteBranch: job.deleteBranch,
         headOid: detail.headRefOid,
         quiet: true,
+        // Read just now: a draft is marked ready for review, then merged.
+        isDraft: detail.isDraft,
         ...(job.subject !== undefined ? { subject: job.subject, body: job.body ?? '' } : {})
       },
       { timeoutMs: 150_000 }
@@ -1068,6 +1070,12 @@ const WARNING_LABELS: Record<MergeWarning, MessageKey> = {
 
 function warningBadge(w: MergeWarning): HTMLElement {
   return h('span', { class: `badge bm-warn ${w === 'draft' ? 'tone-pending' : 'tone-failure'}`, title: t('bm.warnTitle') }, icon('warning', 11), t(WARNING_LABELS[w]))
+}
+
+/** A draft row's reminder that the merge marks it ready first; CSS shows it once it is ticked. */
+function draftNote(row: MergeRow): HTMLElement | null {
+  if (!row.warnings.includes('draft') || row.status === 'merged') return null
+  return h('div', { class: 'note tone-pending bm-draft-note' }, icon('draft', 11), t('merge.draftReady'))
 }
 
 /** The hub's row after a merge: its state (and checks) as the code host answered. */
@@ -1412,7 +1420,8 @@ class BatchMergeDialog {
         parts.head,
         pr.checks.state === 'none' ? null : checksBadge(pr.checks),
         ...row.warnings.map(warningBadge),
-        status
+        status,
+        draftNote(row)
       )
       parts.head.hidden = !status && row.warnings.length === 0 && pr.checks.state === 'none'
       return
@@ -1469,7 +1478,8 @@ class BatchMergeDialog {
         'div',
         { class: 'bm-text' },
         h('div', { class: 'bm-row-title ellipsis', title: row.summary.title }, row.summary.title),
-        h('div', { class: 'bm-badges' }, pr.checks.state === 'none' ? null : checksBadge(pr.checks), ...row.warnings.map(warningBadge), status)
+        h('div', { class: 'bm-badges' }, pr.checks.state === 'none' ? null : checksBadge(pr.checks), ...row.warnings.map(warningBadge), status),
+        draftNote(row)
       ),
       h(
         'div',

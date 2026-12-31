@@ -531,6 +531,48 @@ test('pr.merge runs gh pr merge with each method and answers the refreshed PR', 
   await mounted.deactivate()
 })
 
+test('pr.merge on a draft runs gh pr ready first, then gh pr merge', async () => {
+  const w = worker([
+    [/^gh pr ready 7 --repo octo\/demo$/, ''],
+    [/^gh pr merge 7 --repo octo\/demo /, ''],
+    ...PR_ROUTES
+  ])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.merge', { repo: REPO, number: 7, method: 'squash', isDraft: true })
+  assert.equal(out.ok, true)
+  const writes = w.runner.calls.filter((c) => c.args[0] === 'pr' && (c.args[1] === 'ready' || c.args[1] === 'merge')).map((c) => c.args.slice(0, 3).join(' '))
+  assert.deepEqual(writes, ['pr ready 7', 'pr merge 7'])
+  await mounted.deactivate()
+})
+
+test('pr.merge refused because the PR is still a draft marks it ready once and merges again', async () => {
+  let merges = 0
+  const w = worker([
+    [/^gh pr ready 7 --repo octo\/demo$/, ''],
+    [/^gh pr merge 7 --repo octo\/demo /, () => (++merges === 1 ? new Error('GraphQL: Pull Request is still a draft (mergePullRequest)') : '')],
+    ...PR_ROUTES
+  ])
+  const mounted = await w.mount()
+  // The UI's copy said it was ready (no isDraft): the draft refusal still recovers.
+  const out = await mounted.request('pr.merge', { repo: REPO, number: 7, method: 'squash' })
+  assert.equal(out.ok, true)
+  const writes = () => w.runner.calls.filter((c) => c.args[0] === 'pr' && (c.args[1] === 'ready' || c.args[1] === 'merge')).map((c) => c.args.slice(0, 3).join(' '))
+  assert.deepEqual(writes(), ['pr merge 7', 'pr ready 7', 'pr merge 7'])
+
+  // Any other refusal is the error, with no ready and no second try.
+  const other = worker([
+    [/^gh pr ready 7 --repo octo\/demo$/, ''],
+    [/^gh pr merge 7 --repo octo\/demo /, () => new Error('Pull request octo/demo#7 is not mergeable: the merge commit cannot be cleanly created')],
+    ...PR_ROUTES
+  ])
+  const otherMounted = await other.mount()
+  await assert.rejects(otherMounted.request('pr.merge', { repo: REPO, number: 7, method: 'squash' }))
+  const otherWrites = other.runner.calls.filter((c) => c.args[0] === 'pr' && (c.args[1] === 'ready' || c.args[1] === 'merge')).map((c) => c.args.slice(0, 3).join(' '))
+  assert.deepEqual(otherWrites, ['pr merge 7'])
+  await otherMounted.deactivate()
+  await mounted.deactivate()
+})
+
 test('a range that starts on the deleted side keeps start_side LEFT', async () => {
   const w = worker([[/^gh api --method POST repos\/octo\/demo\/pulls\/7\/comments --input -$/, '{"html_url":"https://github.com/i/2"}']])
   const mounted = await w.mount()

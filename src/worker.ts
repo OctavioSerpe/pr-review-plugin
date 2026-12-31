@@ -1173,7 +1173,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         deleteBranch: Boolean(input.deleteBranch),
         subject: oneLine(input.subject, 250),
         body,
-        headOid
+        headOid,
+        // A draft is marked ready for review first (and a stale "not a draft" still recovers).
+        isDraft: input.isDraft === true
       })
       invalidate(ref, number, { diff: true })
       if (input.quiet !== true) notify(t('w.merged'), `${repoSlug(ref)}#${number}`)

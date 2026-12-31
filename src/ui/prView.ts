@@ -911,6 +911,7 @@ export class PrView {
           method: f.method,
           deleteBranch: this.prefs.deleteBranch,
           headOid: pr.headRefOid,
+          isDraft: pr.isDraft,
           ...(f.method !== 'rebase' ? { subject: f.subject, body: f.body } : {})
         },
         { timeoutMs: 150_000 }
@@ -1510,6 +1511,7 @@ export class PrView {
       ),
       rebase ? null : [h('label', { class: 'field-label' }, t('merge.title')), subject, h('label', { class: 'field-label' }, t('merge.message')), body],
       h('label', { class: 'checkbox merge-del' }, del, h('span', null, t('merge.deleteBranchBefore'), h('span', { class: 'branch' }, pr.headRefName), t('merge.deleteBranchAfter'))),
+      pr.isDraft ? h('div', { class: 'note tone-pending merge-draft-note' }, icon('draft', 12), t('merge.draftReady')) : null,
       pr.checks.state === 'failure' ? h('div', { class: 'note tone-failure' }, icon('warning', 12), tn(pr.checks.failed, 'checks.failingNoteOne', 'checks.failingNoteOther')) : null,
       pr.checks.state === 'pending' ? h('div', { class: 'note tone-pending' }, icon('clock', 12), t('checks.runningNote')) : null,
       branch && branch.tone === 'pending' ? h('div', { class: 'note tone-pending' }, icon('warning', 12), t('merge.behind')) : null,

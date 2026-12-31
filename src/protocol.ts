@@ -534,7 +534,7 @@ declare module 'orca' {
       input: { repo: string; path: string; workspaceId?: string; sha?: string }
       output: { text: string; truncated: boolean }
     }
-    /** `gh pr merge`; answers the PR as GitHub reports it afterwards. */
+    /** `gh pr merge` (a draft is marked ready first); answers the PR as GitHub reports it afterwards. */
     'pr.merge': {
       input: {
         repo: string
@@ -547,6 +547,8 @@ declare module 'orca' {
         headOid?: string
         /** No desktop notification (the Batch Hub's batch merge says the result once). */
         quiet?: boolean
+        /** The PR is a draft: mark it ready for review, then merge. */
+        isDraft?: boolean
       }
       output: { ok: true; pr: PrDetail | null }
     }

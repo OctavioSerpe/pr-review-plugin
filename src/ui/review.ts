@@ -413,11 +413,10 @@ export function branchState(pr: { state: string; mergeable: string; mergeStateSt
   return { label: 'Up to date', tone: 'success' }
 }
 
-/** Why the merge button is off, or null when it can merge. */
+/** Why the merge button is off, or null when it can merge (a draft can: the merge marks it ready first). */
 export function mergeBlockReason(pr: { state: string; isDraft: boolean; mergeable: string; mergeStateStatus: string }): string | null {
   if (pr.state === 'MERGED') return t('rv.blockMerged')
   if (pr.state === 'CLOSED') return t('rv.blockClosed')
-  if (pr.isDraft) return t('rv.blockDraft')
   if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return t('rv.blockConflicts')
   return null
 }

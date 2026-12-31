@@ -213,7 +213,7 @@ test('header helpers: title prefix, branch state, merge rules and defaults', () 
   assert.equal(mergeBlockReason(base), null)
   assert.ok(mergeBlockReason({ ...base, state: 'MERGED' }))
   assert.ok(mergeBlockReason({ ...base, state: 'CLOSED' }))
-  assert.ok(mergeBlockReason({ ...base, isDraft: true }))
+  assert.equal(mergeBlockReason({ ...base, isDraft: true }), null, 'a draft is marked ready and merged')
   assert.ok(mergeBlockReason({ ...base, mergeable: 'CONFLICTING' }))
   const pr = { number: 7, title: 'Add x', headRefName: 'feat/x', commits: [{ headline: 'one' }, { headline: 'two' }] }
   assert.deepEqual(defaultMergeMessage(pr, 'squash'), { subject: 'Add x (#7)', body: '* one\n* two' })
