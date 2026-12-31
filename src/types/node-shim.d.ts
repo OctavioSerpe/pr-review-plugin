@@ -89,6 +89,7 @@ declare module 'node:fs/promises' {
   export function copyFile(src: string, dest: string): Promise<void>
   export function chmod(path: string, mode: number): Promise<void>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+  export function rename(oldPath: string, newPath: string): Promise<void>
   export const constants: { X_OK: number; F_OK: number; R_OK: number }
 }
 

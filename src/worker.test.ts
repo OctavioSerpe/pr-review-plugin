@@ -1,7 +1,7 @@
 // The worker's handlers over a mock Orca host, with `gh`, `git` and `claude` faked: every
 // GitHub call is checked for its exact argv and stdin body.
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -793,6 +793,82 @@ test('pr.openEditor writes the pointer file, excludes it from git and opens a ta
     await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
     const again = await readFile(path.join(dir, '.git', 'info', 'exclude'), 'utf8')
     assert.equal(again.split('\n').filter((l) => l === '.orca-pr-review/').length, 1)
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pointer.rename renames a PR tab\'s file, keeps .pr-review.json once, avoids taken names and reopens it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    const wsId = `repo-1::${dir}`
+    const w = worker([[/^git rev-parse --git-path info\/exclude$/, '.git/info/exclude\n'], ...gitRoutes(dir)], { host: workspaceHost({}, dir, wsId) })
+    const mounted = await w.mount()
+    await mounted.request('pr.openEditor', { repo: REPO, number: 7, title: 'Add feature' })
+    const pdir = path.join(dir, '.orca-pr-review')
+    // Another tab already took the name.
+    await writeFile(path.join(pdir, 'Login fix.pr-review.json'), '{"kind":"orca-pr-review","version":1,"repo":"octo/demo","number":99}\n')
+
+    assert.deepEqual(await mounted.request('pointer.find', { kind: 'pr', repo: REPO, number: 7 }), {
+      workspaceId: wsId,
+      path: '.orca-pr-review/octo__demo__pr-7.pr-review.json',
+      name: 'octo__demo__pr-7'
+    })
+    const out = await mounted.request('pointer.rename', { kind: 'pr', repo: REPO, number: 7, name: '  Login   fix.pr-review.json ' })
+    assert.deepEqual(out, { renamed: true, path: '.orca-pr-review/Login fix-2.pr-review.json', name: 'Login fix-2', workspaceId: wsId, opened: true })
+    const files = (await readdir(pdir)).sort()
+    assert.deepEqual(files, ['Login fix-2.pr-review.json', 'Login fix.pr-review.json'])
+    const moved = JSON.parse(await readFile(path.join(pdir, 'Login fix-2.pr-review.json'), 'utf8'))
+    assert.deepEqual(moved, { kind: 'orca-pr-review', version: 1, repo: 'octo/demo', number: 7, title: 'Add feature' })
+    assert.deepEqual(paramsOf(mounted.host, 'editor.open').at(-1), { workspaceId: wsId, path: '.orca-pr-review/Login fix-2.pr-review.json' })
+
+    // Opening the PR again uses the renamed file, never a second one with the default name.
+    const again = await mounted.request('pr.openEditor', { repo: REPO, number: 7 })
+    assert.equal(again.path, '.orca-pr-review/Login fix-2.pr-review.json')
+    assert.deepEqual((await readdir(pdir)).sort(), ['Login fix-2.pr-review.json', 'Login fix.pr-review.json'])
+
+    // With the path pointer.find gave: no search; a name that cleans to nothing is refused.
+    const second = await mounted.request('pointer.rename', { kind: 'pr', repo: REPO, number: 7, name: 'a/b', workspaceId: wsId, currentPath: '.orca-pr-review/Login fix-2.pr-review.json' })
+    assert.equal(second.path, '.orca-pr-review/a-b.pr-review.json')
+    await assert.rejects(mounted.request('pointer.rename', { kind: 'pr', repo: REPO, number: 7, name: '../..' }), hasCode('action_failed'))
+    await assert.rejects(mounted.request('pointer.rename', { kind: 'pr', repo: REPO, number: 8, name: 'x' }), hasCode('not_found'))
+    assert.equal(await mounted.request('pointer.find', { kind: 'pr', repo: REPO, number: 8 }), null)
+    // A path outside .orca-pr-review/ is never trusted: the file is found by its content instead.
+    const third = await mounted.request('pointer.rename', { kind: 'pr', repo: REPO, number: 7, name: 'Final', workspaceId: wsId, currentPath: '../../etc/passwd' })
+    assert.equal(third.path, '.orca-pr-review/Final.pr-review.json')
+    await mounted.deactivate()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pointer.rename on a Batch Hub renames its file and gives the group the name as its title', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pr-review-test-'))
+  try {
+    const wsId = `repo-1::${dir}`
+    const w = worker([[/^git rev-parse --git-path info\/exclude$/, '.git/info/exclude\n'], ...gitRoutes(dir)], { host: workspaceHost({}, dir, wsId) })
+    const mounted = await w.mount()
+    const opened = await mounted.request('batch.open', { prs: [{ repo: REPO, number: 7 }, { repo: 'acme/web', number: 3 }], mode: 'hub' })
+    assert.equal(opened.opened, true)
+    const id = batchIdFor([{ owner: 'octo', repo: 'demo', number: 7 }, { owner: 'acme', repo: 'web', number: 3 }])
+    const out = await mounted.request('pointer.rename', { kind: 'batch', id, name: 'Release 4.2' })
+    assert.deepEqual(out, { renamed: true, path: '.orca-pr-review/Release 4.2.pr-review.json', name: 'Release 4.2', workspaceId: wsId, opened: true, title: 'Release 4.2' })
+    const pdir = path.join(dir, '.orca-pr-review')
+    assert.deepEqual(await readdir(pdir), ['Release 4.2.pr-review.json'])
+    const file = JSON.parse(await readFile(path.join(pdir, 'Release 4.2.pr-review.json'), 'utf8'))
+    assert.equal(file.title, 'Release 4.2')
+    assert.equal(file.id, id)
+    assert.equal(file.prs.length, 2)
+    // The hub's stored group (its chat and view state are keyed by the id) keeps its PRs and takes the title.
+    const state = await mounted.request('batch.state', { id, prs: [] })
+    assert.equal(state.title, 'Release 4.2')
+    assert.equal(state.prs.length, 2)
+    // Opening the same links again lands in the renamed file and keeps its title.
+    const again = await mounted.request('batch.open', { prs: [{ repo: REPO, number: 7 }, { repo: 'acme/web', number: 3 }], mode: 'hub' })
+    assert.equal(again.path, '.orca-pr-review/Release 4.2.pr-review.json')
+    assert.equal(JSON.parse(await readFile(path.join(pdir, 'Release 4.2.pr-review.json'), 'utf8')).title, 'Release 4.2')
+    assert.deepEqual(await readdir(pdir), ['Release 4.2.pr-review.json'])
     await mounted.deactivate()
   } finally {
     await rm(dir, { recursive: true, force: true })

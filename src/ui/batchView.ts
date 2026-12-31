@@ -30,6 +30,7 @@ import {
   type MergeRunResult,
   type MergeWarning
 } from './batchModel.ts'
+import { RenamePop } from './addPrPop.ts'
 import { BatchSwitcher, repoChip } from './batchSwitcher.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { autosize, avatar, h, icon, relTime, replace, submitHint, submitOnModEnter } from './dom.ts'
@@ -122,12 +123,34 @@ export class BatchView {
   /** The list's scroll is saved only once the saved one was put back. */
   private scrollReady = false
 
-  constructor(pointer: BatchPointerFile) {
+  /** "Rename tab": renames the hub's `.pr-review.json` (and its title). */
+  private readonly renamePop: RenamePop
+
+  constructor(pointer: BatchPointerFile, options: { onRenamed?: (out: { name: string; path: string; title?: string }) => void } = {}) {
     this.id = pointer.id
     this.uiKey = batchUiKey(pointer.id)
     this.prs = cleanBatchPrs(pointer.prs)
     this.title = pointer.title ?? null
-    this.top = h('div', { class: 'prv-top bh-top' }, h('span', { class: 'bh-mark' }, icon('list', 14)), this.titleSlot, this.statusSlot, h('span', { class: 'grow' }), this.actionsSlot)
+    this.renamePop = new RenamePop({
+      target: () => ({ kind: 'batch', id: this.id }),
+      onRenamed: (out) => {
+        if (out.title && out.title !== this.title && !this.disposed) {
+          this.title = out.title
+          this.renderTop()
+        }
+        options.onRenamed?.(out)
+      }
+    })
+    this.top = h(
+      'div',
+      { class: 'prv-top bh-top' },
+      h('span', { class: 'bh-mark' }, icon('list', 14)),
+      this.titleSlot,
+      this.renamePop.el,
+      this.statusSlot,
+      h('span', { class: 'grow' }),
+      this.actionsSlot
+    )
     this.searchInput = h('input', { class: 'input', type: 'search', placeholder: t('batch.searchPlaceholder'), 'aria-label': t('batch.searchPlaceholder') }) as HTMLInputElement
     this.searchInput.addEventListener('input', () => {
       this.search = this.searchInput.value
@@ -252,6 +275,7 @@ export class BatchView {
     this.saveUi()
     void uiStates().flush(this.uiKey)
     this.disposed = true
+    this.renamePop.dispose()
     this.mergeDialog?.dispose()
     this.mergeDialog = null
     this.switcher.dispose()

@@ -45,7 +45,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 Copy a message with several PR links, for example a Slack thread asking for reviews of a release, and press `Cmd+Option+Shift+P`, or paste it into the panel's open bar. PR Review finds every GitHub PR link and `owner/repo#123` in the text, keeps their order and drops repeats. One PR opens directly, as always. Two or more open a **Batch Hub**: one tab for the whole group.
 
-- **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Squash & merge all (N)** (see [Batch Squash & Merge all](#batch-squash--merge-all)), **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
+- **Header:** the group title (click it to rename the group), the pencil **Rename tab** (see [Rename a tab](#rename-a-tab)), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Squash & merge all (N)** (see [Batch Squash & Merge all](#batch-squash--merge-all)), **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
 - **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
 - **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, the PR's status (see [Review status, at a glance](#review-status-at-a-glance)) and its [net lines](#net-lines-implementation-vs-tests-docs-scripts-and-dependencies) (hover for the breakdown). Next to the search, the net lines of every PR on screen, added up. In a narrow tab the less important badges hide first, and the status badges keep their icon and names while their words move to the tooltip. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
 - **Row buttons** (on hover): **Merge** an open PR right from the list, open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
@@ -170,6 +170,16 @@ Copy a message with several PR links, for example a Slack thread asking for revi
   - The tooltip lists every reviewer and what they said. A review that was asked for again no longer counts. When the repository requires no review, GitHub leaves its review decision empty; the badges then follow the reviews themselves.
 - **Files changed** by kind: Implementation, Tests, Documentation, Scripts & config, API collections, Seeds, and Dependencies & generated, each with its files and lines. Click a kind to open the Diff showing only those files; the chevron lists the files.
 
+## Rename a Tab
+
+The pencil beside the title of a PR tab or a Batch Hub (**Rename tab**) renames the tab's `.pr-review.json` file, so Orca's tab shows a name you pick (`Sprint 12 review` instead of `octo__demo__pr-7`).
+
+- It opens with the current name, without `.pr-review.json`. **Enter** saves and **Esc** cancels. The `.pr-review.json` ending is kept for you, and typing it yourself never adds it twice.
+- The name becomes a safe file name: no `/`, `\`, `..`, control characters or repeated spaces, at most 80 characters. If another tab already has the name, it gets `-2`, `-3`… and so on.
+- The renamed file opens in a tab. A Batch Hub also takes the name as its title.
+- The chat history, pending comments and where you were in the tab are kept by PR (`owner/repo#number`) or by group id, not by file name, so renaming loses nothing.
+- Only an editor tab has the pencil. The side panel and a PR opened inside a Batch Hub do not.
+
 ## Net Lines: Implementation vs Tests, Docs, Scripts and Dependencies
 
 Like Linear, the size of a PR is the code you actually have to review. Every changed file falls into one kind, the first that matches:
@@ -291,7 +301,7 @@ GitLab supports the main review flow in this plugin, including discussions, inli
 - The worker keeps what it read from GitHub (PRs, diffs, Batch Hub rows and the panel's lists) in memory for 5 minutes, so tab switches do not run `gh` again. Where each tab was (PR, tab, pane and scroll) is saved under `uistate:` in the plugin's storage, for the 40 most recent tabs.
 - A Batch Hub loads its PRs at most 4 at a time with `gh pr view`, plus one small GraphQL query per PR to count its open conversations. Its PR list and title, like chat history, pending comments, reviewed files and preferences, stay in the plugin's own Orca storage.
 - When GitHub answers a read with a transient `HTTP 502`, `503` or `504` (GraphQL degraded or slow), the worker tries it again up to twice, after 0.6 s and 1.2 s. Writes (merges, comments, reviews) never run twice. If the PR list's full query (with files and latest reviews) still times out, a lighter one without them loads the list anyway, with the plain `+add −del` and no reviewers.
-- PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working.
+- PR and Batch Hub tabs are small `.pr-review.json` files in `.orca-pr-review/` of a workspace, which the plugin adds to `.git/info/exclude`. Files from earlier versions keep working. A renamed file keeps working: opening the same PR or group again finds it by its content (the PR, or the group's id) instead of writing a second file.
 
 ## License
 

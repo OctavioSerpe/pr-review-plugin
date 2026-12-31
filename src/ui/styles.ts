@@ -1384,6 +1384,16 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .add-pr-group .add-pr-btn { color: var(--muted-fg); }
 .add-pr-group .add-pr-btn:hover, .add-pr-group .add-pr-btn.on { color: var(--fg); }
 .add-pr-pop { width: min(400px, calc(100vw - 24px)); }
+/* Rename tab: the pencil beside a tab's title and its popover */
+.rename-tab { flex: none; }
+.rename-tab-btn { color: var(--muted-fg); opacity: .7; }
+.rename-tab-btn:hover, .rename-tab-btn:focus-visible, .rename-tab-btn.on { opacity: 1; color: var(--fg); }
+.rename-tab-pop { width: min(340px, calc(100vw - 24px)); left: 0; right: auto; }
+.rename-tab-field { width: 100%; display: flex; align-items: center; gap: 6px; }
+.rename-tab-field .input { flex: 1; min-width: 0; }
+.rename-tab-ext { flex: none; font-size: 11px; color: var(--muted-fg); }
+.rename-tab-note { margin: 6px 2px 0; font-size: 11px; }
+.rename-tab-wait { display: flex; align-items: center; gap: 8px; }
 .add-pr-pop.left { left: 0; right: auto; }
 .add-pr-body { line-height: 1.45; margin-bottom: 10px; }
 .add-pr-field { width: 100%; }

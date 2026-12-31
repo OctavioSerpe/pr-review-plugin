@@ -29,6 +29,14 @@ document.addEventListener('visibilitychange', () => {
 
 let view: PrView | BatchView | null = null
 let shown = ''
+/** This tab's file was renamed (and the new name opened in another tab): what it is called now. */
+let renamedTo: string | null = null
+
+/** After Rename: the new file opened in its own tab; this one keeps working until its file is
+ *  gone, then says where the PR went instead of "not a valid pointer". */
+function onRenamed(out: { name: string }): void {
+  renamedTo = out.name
+}
 let session: { readonly value: string; readonly readOnly: boolean; change(next: string): void; flush(): Promise<void> } | null = null
 
 /** "+ Add PR" on a PR of its own: the file becomes a group (this PR first, then the pasted ones,
@@ -67,6 +75,13 @@ async function addPrs(text: string): Promise<boolean> {
 
 function show(text: string): void {
   const pointer = parseAnyPointer(text)
+  if (!pointer && renamedTo !== null) {
+    view?.dispose()
+    view = null
+    shown = ''
+    root.replaceChildren(h('div', { class: 'empty' }, icon('pencil', 20), h('div', null, t('rename.moved', { name: renamedTo }))))
+    return
+  }
   if (!pointer) {
     view?.dispose()
     view = null
@@ -92,8 +107,8 @@ function show(text: string): void {
   view?.dispose()
   view =
     pointer.type === 'batch'
-      ? new BatchView(pointer)
-      : new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor', onAddPrs: addPrs })
+      ? new BatchView(pointer, { onRenamed })
+      : new PrView({ repo: pointer.repo, number: pointer.number, mode: 'editor', onAddPrs: addPrs, onRenamed })
   void view.mount(root)
 }
 

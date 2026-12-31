@@ -14,7 +14,11 @@ import {
   parsePrUrl,
   parseRepoSlug,
   pointerFileName,
-  repoSlug
+  repoSlug,
+  TAB_NAME_MAX,
+  tabFileName,
+  tabNameOf,
+  uniqueTabFileName
 } from './keys.ts'
 
 test('reads repo slugs from names, remotes and URLs', () => {
@@ -205,4 +209,39 @@ test('batch ids, file names and storage keys', () => {
   assert.equal(batchFileName(id), `batch-${id}.pr-review.json`)
   assert.equal(batchKey(id), `batch:${id}`)
   assert.equal(batchChatKey(id), `chat:batch:${id}`)
+})
+
+test('Rename tab: a typed name becomes a safe file name that keeps .pr-review.json once', () => {
+  assert.equal(tabFileName('Sprint 12 review'), 'Sprint 12 review.pr-review.json')
+  // Typed with the suffix (any case, even twice): never duplicated.
+  assert.equal(tabFileName('Sprint 12.pr-review.json'), 'Sprint 12.pr-review.json')
+  assert.equal(tabFileName('Sprint 12.PR-Review.JSON'), 'Sprint 12.pr-review.json')
+  assert.equal(tabFileName('x.pr-review.json.pr-review.json'), 'x.pr-review.json')
+  assert.equal(tabFileName('x.pr-review'), 'x.pr-review.json')
+  // Separators, traversal, control and Windows-reserved characters; repeated spaces.
+  assert.equal(tabFileName('../../etc/passwd'), 'etc-passwd.pr-review.json')
+  assert.equal(tabFileName('a/b\\c'), 'a-b-c.pr-review.json')
+  assert.equal(tabFileName('fix: login <v2>?'), 'fix- login -v2-.pr-review.json')
+  assert.equal(tabFileName('  many    spaces\there  '), 'many spaces here.pr-review.json')
+  assert.equal(tabFileName('bell\u0007\u0000name\u202e'), 'bellname.pr-review.json')
+  assert.equal(tabFileName('a..b...c'), 'a.b.c.pr-review.json')
+  assert.equal(tabFileName('.hidden'), 'hidden.pr-review.json')
+  assert.equal(tabFileName('trailing dots...'), 'trailing dots.pr-review.json')
+  assert.equal(tabFileName('CON'), 'CON-tab.pr-review.json')
+  assert.equal(tabFileName('Revisión ñandú 🚀'), 'Revisión ñandú 🚀.pr-review.json')
+  // Capped at TAB_NAME_MAX characters before the suffix.
+  const long = tabFileName('x'.repeat(200))!
+  assert.equal(long, `${'x'.repeat(TAB_NAME_MAX)}.pr-review.json`)
+  // Nothing readable left: refused.
+  for (const bad of ['', '   ', '...', '/', '.pr-review.json', '---', '\u0000']) assert.equal(tabFileName(bad), null, JSON.stringify(bad))
+  assert.equal(tabFileName(42 as unknown as string), null)
+})
+
+test('Rename tab: a taken name gets -2, -3…; the tab name drops the suffix', () => {
+  assert.equal(uniqueTabFileName('Review.pr-review.json', []), 'Review.pr-review.json')
+  assert.equal(uniqueTabFileName('Review.pr-review.json', ['review.pr-review.json']), 'Review-2.pr-review.json')
+  assert.equal(uniqueTabFileName('Review.pr-review.json', ['Review.pr-review.json', 'Review-2.pr-review.json', 'other.pr-review.json']), 'Review-3.pr-review.json')
+  assert.equal(tabNameOf('octo__demo__pr-7.pr-review.json'), 'octo__demo__pr-7')
+  assert.equal(tabNameOf('.orca-pr-review/Sprint 12.pr-review.json'), 'Sprint 12')
+  assert.equal(tabNameOf('notes.json'), 'notes.json')
 })

@@ -3,6 +3,7 @@
 // with `orca.panels.post`. A save restarts the worker, so anything that must last is in storage.
 import { isCommentKind, ownsComment, type CommentKind } from './shared/comments.ts'
 import { tmpdir } from 'node:os'
+import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentChoice, AgentId, AgentWorkspace, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, HandoffContent, HandoffWorkspace, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent, RunningAgent } from './protocol.ts'
 import { isUpload, uploadName, UPLOAD_MAX_FILES } from './shared/attach.ts'
@@ -20,7 +21,9 @@ import {
   cleanBatchPrs,
   extractPrRefs,
   parseRepoSlug,
+  POINTER_DIR,
   repoSlug,
+  tabNameOf,
   sameRepo,
   type BatchPr,
   type PrRefMatch,
@@ -39,7 +42,7 @@ import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
 import { GhAccounts, tokenEnv } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
-import { writeBatchPointer, writePointer } from './worker/pointer.ts'
+import { findPointerFile, isPointerName, renamePointer, writeBatchPointer, writePointer, type PointerMatch } from './worker/pointer.ts'
 import {
   BATCH_CONCURRENCY,
   batchContext,
@@ -159,6 +162,12 @@ function wirePrs(value: unknown): PrRefMatch[] {
     if (ref && typeof raw.number === 'number') prs.push(batchPrOf(ref, raw.number))
   }
   return cleanBatchPrs(prs).map((p) => ({ ref: batchPrRef(p), number: p.number }))
+}
+
+/** `{ kind: 'pr', repo, number }` or `{ kind: 'batch', id }` from a frame. */
+function pointerMatchOf(input: { kind?: unknown; id?: unknown; repo?: unknown; number?: unknown } | undefined): PointerMatch {
+  if (input?.kind === 'batch') return { kind: 'batch', id: batchIdOf(input) }
+  return { kind: 'pr', repo: repoSlug(refOf(input)), number: numberOf(input) }
 }
 
 function refOf(input: { repo?: unknown } | undefined): RepoRef {
@@ -749,6 +758,31 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     return { opened: true, kind: 'hub', count: prs.length, path: out.path, workspaceId: out.workspaceId }
   }
 
+  /** The local workspaces a tab's pointer file can be in: `workspaceId` alone when given (it
+   *  must be a listed local one), else the focused workspace first, then the rest. */
+  const pointerHomes = async (workspaceId?: unknown): Promise<{ rows: WorkspaceRow[]; focused: WorkspaceRow | null }> => {
+    const listed = await repos.listWorkspaces()
+    const focused = await repos.focused(listed).catch(() => null)
+    const all = focused && !listed.some((r) => r.id === focused.id) ? [...listed, focused] : listed
+    const local = all.filter(isLocal)
+    if (typeof workspaceId === 'string' && workspaceId) {
+      const row = local.find((r) => r.id === workspaceId)
+      if (!row) fail('not_found', t('w.noWorkspaceFile'))
+      return { rows: [row], focused }
+    }
+    return { rows: focused && isLocal(focused) ? [focused, ...local.filter((r) => r.id !== focused.id)] : local, focused }
+  }
+
+  /** Finds a tab's pointer file: the first home whose `.orca-pr-review/` names the PR or group. */
+  const locatePointer = async (match: PointerMatch, workspaceId?: unknown) => {
+    const { rows, focused } = await pointerHomes(workspaceId)
+    for (const row of rows) {
+      const name = await findPointerFile(path.join(row.path, POINTER_DIR), match).catch(() => null)
+      if (name) return { row, name, focused }
+    }
+    return { row: null, name: null, focused }
+  }
+
   /** Several PRs: one opens directly; more open a Batch Hub or a tab each (`multiPrBehavior`, or
    *  `mode` when the hub's "Open all tabs" asks), at most `MAX_BATCH_TABS` tabs. */
   const openMany = async (found: PrRefMatch[], options: { mode?: 'auto' | 'hub' | 'tabs'; title?: string } = {}): Promise<OpenManyResult> => {
@@ -1333,6 +1367,40 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       notify(t(input.draft ? 'w.convertedToDraft' : 'w.markedReady'), `${repoSlug(ref)}#${number}`)
       const pr = await loadPr(ref, number, 0).catch(() => null)
       return { ok: true as const, pr }
+    }),
+
+    // Rename in a PR Review tab: which file is it, and give it a new name.
+    orca.panels.handle('pointer.find', async (input) => {
+      const found = await locatePointer(pointerMatchOf(input))
+      if (!found.row || !found.name) return null
+      return { workspaceId: found.row.id, path: `${POINTER_DIR}/${found.name}`, name: tabNameOf(found.name) }
+    }),
+
+    orca.panels.handle('pointer.rename', async (input) => {
+      const match = pointerMatchOf(input)
+      if (typeof input.name !== 'string') fail('invalid_params', t('w.renameBadName'))
+      const prefix = `${POINTER_DIR}/`
+      const given = typeof input.currentPath === 'string' && input.currentPath.startsWith(prefix) ? input.currentPath.slice(prefix.length) : undefined
+      const current = isPointerName(given) ? given : undefined
+      const found = current && typeof input.workspaceId === 'string' ? { ...(await pointerHomes(input.workspaceId)), name: current } : await locatePointer(match, input.workspaceId)
+      const row = 'row' in found ? found.row : found.rows[0]
+      if (!row || !found.name) fail('not_found', t('w.renameNotFound'))
+      const out = await renamePointer({ workspacePath: row.path, match, name: input.name, current: found.name })
+      if (match.kind === 'batch' && out.title) {
+        // The hub's title follows the new name (its PRs stay as last edited).
+        const stored = await storedBatch(match.id)
+        if (stored) await saveBatch(match.id, stored.prs, out.title).catch(() => undefined)
+      }
+      const shown = await showPointer(row, found.focused, out.relPath, 'focused')
+      return {
+        renamed: true as const,
+        path: out.relPath,
+        name: tabNameOf(out.fileName),
+        workspaceId: row.id,
+        opened: shown.opened,
+        ...(shown.opened ? {} : { reason: shown.reason }),
+        ...(out.title ? { title: out.title } : {})
+      }
     }),
 
     orca.panels.handle('pr.openEditor', async (input) => {

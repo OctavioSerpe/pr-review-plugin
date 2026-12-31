@@ -452,6 +452,9 @@ export interface BatchItem {
 }
 
 /** A PR as frames name it in requests. */
+/** Which PR Review tab a rename is about: one PR, or a group (Batch Hub) by its id. */
+export type PointerRef = { kind: 'pr'; repo: string; number: number } | { kind: 'batch'; id: string }
+
 export interface PrRefWire {
   repo: string
   number: number
@@ -607,6 +610,21 @@ declare module 'orca' {
     'pr.openEditor': {
       input: { repo: string; number: number; title?: string; url?: string; prefer?: 'repo' | 'focused' }
       output: { opened: boolean; reason?: string; path?: string; workspaceId?: string; noWorkspace?: boolean }
+    }
+    /** The pointer file of a PR Review tab (`kind: 'pr'` with `repo` and `number`, or `'batch'` with
+     *  `id`) in `.orca-pr-review/`: the focused workspace first, then the other local ones. `name`
+     *  is the file name without `.pr-review.json`; null when no local workspace has it. */
+    'pointer.find': {
+      input: PointerRef
+      output: { workspaceId: string; path: string; name: string } | null
+    }
+    /** Renames that pointer file to `name` (sanitized, `.pr-review.json` always kept once, `-2`,
+     *  `-3`… when taken; a group's file also gets it as its title) and opens the new path in a tab.
+     *  `currentPath` and `workspaceId` (from `pointer.find`) skip the search. The chat and the view
+     *  state follow the PR or group, not the file, so they stay. */
+    'pointer.rename': {
+      input: PointerRef & { name: string; workspaceId?: string; currentPath?: string }
+      output: { renamed: true; path: string; name: string; workspaceId: string; opened: boolean; reason?: string; title?: string }
     }
     /** Reads the clipboard on the host and answers the PR link in it (never the raw text), or
      *  why there is none. */

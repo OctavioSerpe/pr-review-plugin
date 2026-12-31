@@ -193,6 +193,60 @@ export function pointerFileName(ref: RepoRef, number: number): string {
   return ref.host === DEFAULT_HOST ? base : `${safeSegment(ref.host)}__${base}`
 }
 
+/** Longest name a renamed tab keeps, before `.pr-review.json`. */
+export const TAB_NAME_MAX = 80
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i
+
+/** A pointer file's name without `.pr-review.json` (what the tab shows, what Rename pre-fills). */
+export function tabNameOf(fileName: string): string {
+  const base = fileName.split(/[\\/]/).pop() ?? ''
+  return base.toLowerCase().endsWith(POINTER_SUFFIX) ? base.slice(0, -POINTER_SUFFIX.length) : base
+}
+
+/** A name typed in Rename as a safe pointer file name, always ending in `.pr-review.json` (once,
+ *  even when typed): no path separators or `..`, no control or Windows-reserved characters,
+ *  single spaces, no leading or trailing dots, at most `TAB_NAME_MAX` characters. Null when
+ *  nothing readable is left. */
+export function tabFileName(input: string): string | null {
+  if (typeof input !== 'string') return null
+  let name = input.normalize('NFC')
+  // Every trailing `.pr-review.json` the person typed (any case), and a bare trailing `.pr-review`.
+  for (;;) {
+    const lower = name.trim().toLowerCase()
+    if (lower.endsWith(POINTER_SUFFIX)) name = name.trim().slice(0, -POINTER_SUFFIX.length)
+    else if (lower.endsWith('.pr-review')) name = name.trim().slice(0, -'.pr-review'.length)
+    else break
+  }
+  name = name
+    // Tabs and line breaks read as spaces; every other control or direction character goes.
+    .replace(/[\t\n\r\f\v]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/[/\\:*?"<>|]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s-]+/, '')
+  const chars = Array.from(name)
+  if (chars.length > TAB_NAME_MAX) name = chars.slice(0, TAB_NAME_MAX).join('')
+  name = name.replace(/[.\s]+$/, '')
+  if (!name || !/[\p{L}\p{N}]/u.test(name)) return null
+  if (WINDOWS_RESERVED_RE.test(name)) name = `${name}-tab`
+  return `${name}${POINTER_SUFFIX}`
+}
+
+/** `name` itself when no file in `taken` has it (case-insensitively, as macOS and Windows
+ *  compare), else `name-2`, `name-3`… */
+export function uniqueTabFileName(name: string, taken: Iterable<string>): string {
+  const used = new Set(Array.from(taken, (n) => n.toLowerCase()))
+  if (!used.has(name.toLowerCase())) return name
+  const base = tabNameOf(name)
+  for (let i = 2; i < 10_000; i++) {
+    const next = `${base}-${i}${POINTER_SUFFIX}`
+    if (!used.has(next.toLowerCase())) return next
+  }
+  return `${base}-${Date.now()}${POINTER_SUFFIX}`
+}
+
 /** What the custom editor reads from a pointer file. */
 export interface PointerFile {
   kind: 'orca-pr-review'

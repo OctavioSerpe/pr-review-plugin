@@ -29,7 +29,7 @@ import { fileCategory, summarizeDiffCategories, type DiffStats, type FileCategor
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, type RequestError, save, themeButton, toast } from './bridge.ts'
-import { AddPrPop } from './addPrPop.ts'
+import { AddPrPop, RenamePop } from './addPrPop.ts'
 import { ChatView, type HandoffHost, type HandoffRequest } from './chatView.ts'
 import { DefinitionView } from './definitionView.ts'
 import type { BatchSwitcher } from './batchSwitcher.ts'
@@ -63,6 +63,9 @@ export interface PrViewOptions {
   repo: string
   number: number
   mode: 'editor' | 'panel'
+  /** An editor tab of its own (not the side panel, not a PR inside a Batch Hub): shows "Rename
+   *  tab", which renames its `.pr-review.json`; called after a rename. */
+  onRenamed?: (out: { name: string; path: string }) => void
   onBack?: () => void
   /** A labelled back button instead of the bare arrow (the Batch Hub's "← All PRs (N)"). */
   backLabel?: string | (() => string)
@@ -343,6 +346,7 @@ export class PrView {
 
   private readonly opts: PrViewOptions
   private addPop: AddPrPop | null = null
+  private renamePop: RenamePop | null = null
 
   constructor(opts: PrViewOptions) {
     this.opts = opts
@@ -350,6 +354,10 @@ export class PrView {
     if (opts.onAddPrs) {
       const add = opts.onAddPrs
       this.addPop = new AddPrPop({ add, ...(opts.groupSize ? { group: opts.groupSize } : {}) })
+    }
+    if (opts.mode === 'editor' && opts.onRenamed && !opts.groupSize) {
+      const onRenamed = opts.onRenamed
+      this.renamePop = new RenamePop({ target: () => ({ kind: 'pr', repo: opts.repo, number: opts.number }), onRenamed })
     }
     this.top = h('div', { class: 'prv-top' })
     this.nav = h('div', { class: 'prv-nav' })
@@ -540,6 +548,7 @@ export class PrView {
     this.disposed = true
     this.account.dispose()
     this.addPop?.dispose()
+    this.renamePop?.dispose()
     this.chat.dispose()
     this.observer?.disconnect()
     this.resizeObs?.disconnect()
@@ -1314,6 +1323,7 @@ export class PrView {
     const switcher = o.switcher ?? null
     switcher?.setCompact(this.compact)
     const restoreAddFocus = addPop?.keepFocus() ?? (() => undefined)
+    const restoreRenameFocus = this.renamePop?.keepFocus() ?? (() => undefined)
     const restoreSwitchFocus = switcher?.keepFocus() ?? (() => undefined)
     const inGroup = Boolean(o.groupSize)
     const url = pr?.url || prWebUrl(o.repo, o.number)
@@ -1359,6 +1369,7 @@ export class PrView {
             ? h('span', { class: 'skeleton', style: 'width:240px;height:13px;display:inline-block' })
             : h('span', { class: 'c-red' }, this.error ?? `${o.repo}#${o.number}`)
       ),
+      this.renamePop ? this.renamePop.el : null,
       pr ? diffStat(this.prStats(), pr, 'top-stat') : null,
       pr && pr.state === 'OPEN' ? h('span', { class: 'top-status' }, statusBadges(pr)) : null,
       h('span', { class: 'grow' }),
@@ -1371,6 +1382,7 @@ export class PrView {
       this.themeBtn
     )
     restoreAddFocus()
+    restoreRenameFocus()
     restoreSwitchFocus()
   }
 
