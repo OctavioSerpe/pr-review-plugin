@@ -182,7 +182,7 @@ test('API collections: Bruno, Postman, Insomnia, Thunder Client, Hoppscotch and 
     'api-collections/payments/env.yaml': 'collections',
     'tools/api-collections/sample.http': 'collections',
     // Postman
-    'Kaizer.postman_collection.json': 'collections',
+    'Acme.postman_collection.json': 'collections',
     'qa/staging.postman_environment.json': 'collections',
     'workspace.postman_globals.json': 'collections',
     'postman/collections/sites.json': 'collections',

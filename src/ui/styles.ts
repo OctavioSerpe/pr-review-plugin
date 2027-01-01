@@ -3,7 +3,7 @@
 // `<html data-theme>` (bridge.ts) picks the light or dark tokens; `data-forced` (the theme toggle
 // set against Orca's scheme) swaps in a complete palette of our own. Injected as a <style>.
 
-const CSS = String.raw`
+export const CSS = String.raw`
 :root {
   --bg: var(--orca-background, #ffffff);
   --fg: var(--orca-foreground, #1b1d22);
@@ -1006,8 +1006,10 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .steps[open] .steps-chev { transform: rotate(90deg); }
 .steps-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
 .steps[open] .steps-last { display: none; }
-.steps-list { margin: 2px 0 0; padding: 4px 8px 4px 30px; max-height: 180px; overflow: auto; border-left: 2px solid var(--line); margin-left: 11px; display: flex; flex-direction: column; gap: 1px; }
-.steps-list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11px; }
+/* Rows never shrink: a clipped (overflow: hidden) flex item's min height is 0, so a capped column
+   squeezed 30 rows into slivers. The list scrolls on its own instead, and never hands the wheel to the chat. */
+.steps-list { margin: 2px 0 0 11px; padding: 4px 8px 4px 30px; max-height: 240px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.steps-list li { flex: none; min-width: 0; min-height: 18px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11px; }
 .steps-list li.now { color: var(--fg); }
 .steps-list li.steps-more { list-style: none; font-family: inherit; font-style: italic; margin-left: -14px; }
 .msg-ctx { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 92%; }
@@ -1128,6 +1130,8 @@ table.diff tr.extra td { padding: 10px 14px; background: var(--surface); font-fa
 .ap-rail-btn.subtle { margin-top: auto; opacity: .7; }
 .ap-rail-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .ap-list { flex: 1 1 auto; min-width: 0; max-height: 216px; overflow-y: auto; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+/* capped scrolling column: notes and rows keep their height and the list scrolls */
+.ap-list > * { flex: none; }
 .ap-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; font-size: 13px; color: var(--pop-fg); cursor: pointer; flex: none; user-select: none; }
 .ap-row.active { background: var(--ap-hover); }
 .ap-row.default .ap-row-label { color: var(--muted-fg); }
@@ -1430,6 +1434,7 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bsw-field { width: 100%; margin-bottom: 6px; }
 .bsw-field .input { width: 100%; }
 .bsw-list { max-height: min(360px, 60vh); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; outline: none; border-radius: 6px; }
+.bsw-list > * { flex: none; }
 .bsw-row { display: grid; grid-template-columns: 16px auto auto minmax(0, 1fr) auto 14px; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--pop-fg); }
 .bsw-row.active { background: color-mix(in srgb, var(--pop-fg) 8%, transparent); }
 .bsw-row .state-icon { display: inline-flex; }

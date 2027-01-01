@@ -8,7 +8,7 @@ import { batchChatKey, chatKey } from '../shared/keys.ts'
 import { autosize, debounce, fileIcon, h, icon, relTime, replace, scrollWithin, submitHint, submitOnModEnter } from './dom.ts'
 import { copyText, errorText, request, RequestError, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
-import { ChatModeStore, StickyScroll, type ModeStorage } from './chatModel.ts'
+import { ChatModeStore, StickyScroll, stepsScroll, type ModeStorage } from './chatModel.ts'
 import { ModeMenu, modeIcon } from './modeMenu.ts'
 import { queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
 import { renderMarkdown } from './markdown.ts'
@@ -542,11 +542,18 @@ export class ChatView {
       'ol',
       { class: 'steps-list', start: omitted + 1 },
       omitted > 0 ? h('li', { class: 'steps-more' }, tn(omitted, 'chat.stepsEarlierOne', 'chat.stepsEarlierOther')) : null,
-      steps.map((s, i) => h('li', { class: live && i === steps.length - 1 ? 'now' : '' }, s))
+      steps.map((s, i) => h('li', { class: live && i === steps.length - 1 ? 'now' : '', title: s }, s))
     )
     const el = h('details', { class: `steps${live ? ' live' : ''}`, 'data-steps': live ? '' : null }, summary, list) as HTMLDetailsElement
     el.open = live ? this.stepsOpen : false
-    if (live) el.addEventListener('toggle', () => (this.stepsOpen = el.open))
+    if (live)
+      el.addEventListener('toggle', () => {
+        // the queued toggle from setting open above changes nothing; only a click does
+        if (el.open === this.stepsOpen) return
+        this.stepsOpen = el.open
+        // unfolded mid-run: show the newest step, not the first
+        if (el.open) list.scrollTop = list.scrollHeight
+      })
     return el
   }
 
@@ -607,7 +614,13 @@ export class ChatView {
       )
       this.paintStream()
     }
-    this.sticky.update(() => this.list.replaceChildren(...items))
+    const live = '[data-steps] .steps-list'
+    const restoreSteps = stepsScroll(this.list.querySelector<HTMLElement>(live))
+    this.sticky.update(() => {
+      this.list.replaceChildren(...items)
+      const steps = this.list.querySelector<HTMLElement>(live)
+      if (steps) restoreSteps(steps)
+    })
     // Markdown and images settle a frame later: follow them only while still pinned.
     this.followEnd()
   }
@@ -953,7 +966,11 @@ export class ChatView {
     if (steps && this.run.steps.length > 0 && Number((steps as HTMLElement).dataset.n ?? -1) !== this.run.steps.length) {
       const fresh = this.stepsEl(this.run.steps, 0, true)
       fresh.dataset.n = String(this.run.steps.length)
+      // read before the swap: a detached list reports scrollTop 0
+      const restore = stepsScroll(steps.querySelector<HTMLElement>('.steps-list'))
       steps.replaceWith(fresh)
+      const list = fresh.querySelector<HTMLElement>('.steps-list')
+      if (list) restore(list)
     }
   }
 

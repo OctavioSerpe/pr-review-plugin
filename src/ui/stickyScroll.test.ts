@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { isNearBottom, NEAR_BOTTOM_PX, StickyScroll, type ScrollBox } from './chatModel.ts'
+import { isNearBottom, NEAR_BOTTOM_PX, StickyScroll, stepsScroll, type ScrollBox } from './chatModel.ts'
 
 /** A scroll box like the DOM's: `scrollTop` clamps to [0, scrollHeight - clientHeight]. */
 class FakeBox implements ScrollBox {
@@ -130,4 +130,27 @@ test('restore puts a tab back where it was: mid-conversation stays put, at the e
   assert.equal(box.scrollTop, 1200, 'new text does not move it')
   sticky.restore(2990)
   assert.equal(sticky.pinned, true, 'at the end it follows new text')
+})
+
+test('stepsScroll: a new live steps list follows the newest step unless the reader scrolled up', () => {
+  // first list of a run: straight to the end
+  const first = new FakeBox(600, 240)
+  stepsScroll(null)(first)
+  assert.equal(first.scrollTop, 360)
+  // at the end when a step arrived: the rebuilt, taller list stays at the end
+  const atEnd = new FakeBox(600, 240)
+  atEnd.scrollTop = 360
+  const grown = new FakeBox(620, 240)
+  stepsScroll(atEnd)(grown)
+  assert.equal(grown.scrollTop, 380)
+  // scrolled up to read an early step: the rebuilt list keeps that spot
+  const reading = new FakeBox(600, 240)
+  reading.scrollTop = 100
+  const next = new FakeBox(620, 240)
+  stepsScroll(reading)(next)
+  assert.equal(next.scrollTop, 100)
+  // a short list that does not scroll stays at the top
+  const short = new FakeBox(120, 240)
+  stepsScroll(null)(short)
+  assert.equal(short.scrollTop, 0)
 })

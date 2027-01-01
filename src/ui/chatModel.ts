@@ -103,6 +103,17 @@ export function isNearBottom(box: ScrollBox, threshold = NEAR_BOTTOM_PX): boolea
   return box.scrollHeight - box.scrollTop - box.clientHeight <= threshold
 }
 
+/** The live steps list is rebuilt on every new step. Returns how to scroll the new list: at (or
+ *  near) the end, or never scrolled, it follows the newest step; scrolled up, it stays where the
+ *  reader left it. Its own scroll only, never the chat's. */
+export function stepsScroll(before: ScrollBox | null, threshold = 24): (after: ScrollBox) => void {
+  const top = before ? before.scrollTop : 0
+  const follow = !before || isNearBottom(before, threshold)
+  return (after) => {
+    after.scrollTop = follow ? after.scrollHeight : top
+  }
+}
+
 export class StickyScroll {
   /** Follows new content to the end. */
   pinned = true
