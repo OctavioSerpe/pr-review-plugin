@@ -5,12 +5,12 @@ import type { AgentDelivery, AgentId, AgentInfo, AgentStamp, BatchPr, ChatAttach
 import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
-import { autosize, debounce, fileIcon, h, icon, relTime, replace, scrollWithin, submitHint, submitOnModEnter } from './dom.ts'
+import { autosize, debounce, fileIcon, h, icon, relTime, replace, scrollWithin, submitHint, submitKeyLabel, submitOnModEnter } from './dom.ts'
 import { copyText, errorText, request, RequestError, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { ChatModeStore, StickyScroll, stepsScroll, type ModeStorage } from './chatModel.ts'
 import { ModeMenu, modeIcon } from './modeMenu.ts'
-import { queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
+import { composerKeyAction, queueFor, type ChatQueue, type QueuedMessage } from './chatQueue.ts'
 import { renderMarkdown } from './markdown.ts'
 import { afterPaint } from './uiState.ts'
 import { matchFiles, mentionAt } from './review.ts'
@@ -695,13 +695,13 @@ export class ChatView {
             h('button', { class: 'btn btn-sm send-btn stop-btn', title: t('chat.stop'), 'aria-label': t('chat.stop'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.stop() }, icon('stop-fill', 12)),
             h(
               'button',
-              { class: 'btn btn-sm send-btn queue-btn', title: t('queue.queueTitle'), 'aria-label': t('queue.queue'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.send() },
+              { class: 'btn btn-sm send-btn queue-btn', title: t('queue.queueTitle', { key: submitKeyLabel() }), 'aria-label': t('queue.queue'), onMouseDown: (e: Event) => e.preventDefault(), onClick: () => void this.send() },
               icon('queue', 14)
             )
           ]
         : h('button', { class: 'btn btn-sm btn-primary send-btn', title: t('chat.sendTitle'), 'aria-label': t('chat.send'), onClick: () => void this.send() }, icon('arrow-up', 14))
     )
-    this.input.placeholder = running ? t('queue.placeholder') : this.placeholder
+    this.input.placeholder = running ? t('queue.placeholder', { key: submitKeyLabel() }) : this.placeholder
     this.bar.setDisabled(running)
     replace(this.quickRow, this.messages.length > 0 && !running ? this.prompts().map((q) => this.chip(q.label, q.prompt)) : null)
     this.quickRow.hidden = !(this.messages.length > 0 && !running)
@@ -722,6 +722,7 @@ export class ChatView {
     const running = Boolean(this.run)
     const all = items.length > 1
     const go = all ? t('queue.sendAllNow') : t('queue.sendNow')
+    const key = { key: submitKeyLabel() }
     replace(
       this.queueTray,
       h(
@@ -735,7 +736,7 @@ export class ChatView {
           'button',
           {
             class: 'btn btn-sm queue-go',
-            title: running ? (all ? t('queue.sendAllRunningTitle') : t('queue.sendNowRunningTitle')) : all ? t('queue.sendAllTitle') : t('queue.sendNowTitle'),
+            title: running ? (all ? t('queue.sendAllRunningTitle', key) : t('queue.sendNowRunningTitle', key)) : all ? t('queue.sendAllTitle', key) : t('queue.sendNowTitle', key),
             onMouseDown: (e: Event) => e.preventDefault(),
             onClick: () => this.sendAllNow()
           },
@@ -919,7 +920,8 @@ export class ChatView {
         this.paintActive()
         return
       }
-      if ((e.key === 'Enter' || e.key === 'Tab') && this.matches.length > 0) {
+      // ⌘/Ctrl+↵ still sends now; plain ↵ or Tab picks the file.
+      if ((e.key === 'Tab' || (e.key === 'Enter' && !e.metaKey && !e.ctrlKey)) && this.matches.length > 0) {
         e.preventDefault()
         this.pick(this.matches[this.active])
         return
@@ -942,10 +944,33 @@ export class ChatView {
       this.renderChips()
       return
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    const action = composerKeyAction(e, { running: Boolean(this.run), hasText: this.input.value.trim() !== '', queued: this.queue.size })
+    if (action === 'send' || action === 'queue') {
       e.preventDefault()
       void this.send()
+    } else if (action === 'sendAllNow') {
+      e.preventDefault()
+      this.sendNow()
+    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+      // ⌘/Ctrl+↵ with nothing to send: no stray line.
+      e.preventDefault()
     }
+  }
+
+  /** ⌘/Ctrl+↵ while the agent answers or with messages queued: what is in the box goes to the
+   *  end of the queue, then the same path as "Send now" / "Send all now" (stop, send together). */
+  private sendNow(): void {
+    const text = this.input.value.trim()
+    if (text) {
+      const attachments = this.attachments
+      this.input.value = ''
+      this.input.dispatchEvent(new Event('input'))
+      this.attachments = []
+      this.closeMenu()
+      this.queue.add(text, attachments)
+      this.renderChips()
+    }
+    this.sendAllNow()
   }
 
   // ------------------------------------------------------------------ streaming

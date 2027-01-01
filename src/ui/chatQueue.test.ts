@@ -2,7 +2,7 @@
 // "Send all now" combining texts and attachments within what one message may carry.
 import { assert, test } from 'orca/testing'
 import type { ChatAttachment } from '../protocol.ts'
-import { batchSize, ChatQueue, combineQueued, JOIN, MESSAGE_LIMITS, queueFor } from './chatQueue.ts'
+import { batchSize, ChatQueue, combineQueued, composerKeyAction, JOIN, MESSAGE_LIMITS, queueFor, type ComposerKey } from './chatQueue.ts'
 
 const file = (path: string): ChatAttachment => ({ kind: 'file', path })
 const lines = (path: string, startLine: number, endLine: number): ChatAttachment => ({ kind: 'lines', path, startLine, endLine, side: 'RIGHT', code: 'x' })
@@ -80,4 +80,47 @@ test('each chat keeps its own queue in the frame, the same one when its view is 
   assert.equal(queueFor('batch:b1').size, 0)
   assert.notEqual(queueFor('chat:o/r#2'), pr)
   pr.clear()
+})
+
+test('chat box keys: ↵ queues while busy, ⌘/Ctrl+↵ sends now, ⇧↵ adds a line, an IME is ignored', () => {
+  const key = (over: Partial<ComposerKey>): ComposerKey => ({ key: 'Enter', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, ...over })
+  const busy = { running: true, hasText: true, queued: 0 }
+  const idle = { running: false, hasText: true, queued: 0 }
+
+  assert.equal(composerKeyAction(key({}), busy), 'queue', 'busy + ↵ queues, it does not stop the answer')
+  assert.equal(composerKeyAction(key({}), { ...busy, queued: 2 }), 'queue')
+  assert.equal(composerKeyAction(key({ metaKey: true }), busy), 'sendAllNow', 'busy + ⌘↵ stops and sends now')
+  assert.equal(composerKeyAction(key({ metaKey: true }), { ...busy, queued: 3 }), 'sendAllNow', 'with the queue too')
+  assert.equal(composerKeyAction(key({ ctrlKey: true }), busy), 'sendAllNow', 'busy + Ctrl↵ too')
+  assert.equal(composerKeyAction(key({ metaKey: true }), { running: true, hasText: false, queued: 2 }), 'sendAllNow', 'an empty box with a queue: send all now')
+  assert.equal(composerKeyAction(key({ metaKey: true }), { running: true, hasText: false, queued: 0 }), null, 'nothing to send')
+  assert.equal(composerKeyAction(key({ shiftKey: true }), busy), 'newline', 'busy + ⇧↵ neither queues nor sends')
+  assert.equal(composerKeyAction(key({ shiftKey: true }), idle), 'newline')
+
+  assert.equal(composerKeyAction(key({}), idle), 'send')
+  assert.equal(composerKeyAction(key({ metaKey: true }), idle), 'send', 'idle + ⌘↵ sends')
+  assert.equal(composerKeyAction(key({ ctrlKey: true }), idle), 'send')
+  assert.equal(composerKeyAction(key({ metaKey: true }), { running: false, hasText: true, queued: 1 }), 'sendAllNow', 'idle with a paused queue: sent together')
+  assert.equal(composerKeyAction(key({ ctrlKey: true }), { running: false, hasText: false, queued: 1 }), 'sendAllNow')
+  assert.equal(composerKeyAction(key({ metaKey: true }), { running: false, hasText: false, queued: 0 }), null)
+
+  for (const state of [busy, idle, { running: true, hasText: false, queued: 2 }]) {
+    assert.equal(composerKeyAction(key({ isComposing: true }), state), null, 'an IME is still composing')
+    assert.equal(composerKeyAction(key({ metaKey: true, isComposing: true }), state), null)
+    assert.equal(composerKeyAction(key({ ctrlKey: true, isComposing: true }), state), null)
+  }
+  assert.equal(composerKeyAction(key({ altKey: true }), busy), null, 'Alt+↵ is left alone')
+  assert.equal(composerKeyAction(key({ key: 'a', metaKey: true }), busy), null)
+})
+
+test('send now from the box: it joins the end of the queue and goes out with it in one message', () => {
+  // What chatView does on busy + ⌘↵: the box is queued last, then "Send all now" takes the batch.
+  const q = new ChatQueue()
+  q.add('first queued', [file('src/a.ts')])
+  q.add('typed in the box', [file('src/b.ts')])
+  const batch = q.takeBatch()
+  assert.ok(batch)
+  assert.equal(batch.text, ['first queued', 'typed in the box'].join(JOIN))
+  assert.deepEqual(batch.attachments.map((a) => a.path), ['src/a.ts', 'src/b.ts'])
+  assert.equal(q.size, 0)
 })

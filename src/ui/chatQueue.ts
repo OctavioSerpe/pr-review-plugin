@@ -63,6 +63,35 @@ export function batchSize(items: readonly QueuedMessage[], limits: MessageLimits
   return n
 }
 
+/** What Enter does in the chat box, as in Orca's chat:
+ *  - `send`: plain ↵ while idle (or ⌘/Ctrl+↵ with nothing queued).
+ *  - `queue`: plain ↵ while the agent answers.
+ *  - `sendAllNow`: ⌘/Ctrl+↵ while it answers or with messages queued: the box joins the end of
+ *    the queue, the answer stops, and everything goes out now, as "Send now" / "Send all now".
+ *  - `newline`: ⇧↵ (the textarea adds the line).
+ *  - null: not Enter, an IME still composing, Alt, or ⌘/Ctrl+↵ with nothing to send. */
+export type ComposerAction = 'send' | 'queue' | 'sendAllNow' | 'newline' | null
+
+export interface ComposerKey {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  isComposing?: boolean
+}
+
+export function composerKeyAction(e: ComposerKey, state: { running: boolean; hasText: boolean; queued: number }): ComposerAction {
+  if (e.key !== 'Enter' || e.isComposing) return null
+  if (e.shiftKey) return 'newline'
+  if (e.altKey) return null
+  if (e.metaKey || e.ctrlKey) {
+    if (state.running || state.queued > 0) return state.hasText || state.queued > 0 ? 'sendAllNow' : null
+    return state.hasText ? 'send' : null
+  }
+  return state.running ? 'queue' : 'send'
+}
+
 let counter = 0
 
 export class ChatQueue {
