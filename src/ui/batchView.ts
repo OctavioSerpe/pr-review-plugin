@@ -38,7 +38,7 @@ import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { autosize, avatar, h, icon, relTime, replace, submitHint, submitOnModEnter } from './dom.ts'
 import { openPrTab, openPrTabs, pasteAsOneLine } from './openTarget.ts'
 import { diffStat } from './diffStats.ts'
-import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
+import { branchFlow, checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { defaultMergeMessage, prWebUrl } from './review.ts'
 import { afterPaint, batchUiKey, cleanBatchUiState, uiStates, type BatchUiState } from './uiState.ts'
 
@@ -1137,7 +1137,7 @@ class BatchMergeDialog {
   private readonly listEl: HTMLElement
   private readonly footEl = h('div', { class: 'bm-foot' })
   private readonly confirmBtn: HTMLButtonElement
-  private readonly rowEls = new Map<string, { el: HTMLElement; head: HTMLElement; editor: HTMLElement | null }>()
+  private readonly rowEls = new Map<string, { el: HTMLElement; head: HTMLElement; sub: HTMLElement | null; editor: HTMLElement | null }>()
   private readonly details = new Map<string, PrDetail>()
   private readonly detailLoads = new Map<string, Promise<PrDetail>>()
   /** Rows whose commit title or message the user typed. */
@@ -1362,7 +1362,8 @@ class BatchMergeDialog {
           'div',
           { class: 'grow bm-head-text' },
           h('div', { class: 'bm-title' }, methodLabel(this.defaults.method)),
-          h('div', { class: 'bm-meta' }, repoChip(batchPrSlug(row.pr)), h('span', { class: 'mono muted' }, `#${row.pr.number}`), h('span', { class: 'ellipsis', title: row.summary.title }, row.summary.title))
+          h('div', { class: 'bm-meta' }, repoChip(batchPrSlug(row.pr)), h('span', { class: 'mono muted' }, `#${row.pr.number}`), h('span', { class: 'ellipsis', title: row.summary.title }, row.summary.title)),
+          h('div', { class: 'bm-flow' }, branchFlow(row.summary.headRefName, row.summary.baseRefName))
         ),
         close
       )
@@ -1427,10 +1428,12 @@ class BatchMergeDialog {
 
   private rowEl(row: MergeRow): HTMLElement {
     const head = h('div', { class: 'bm-row-head' })
+    // Batch rows: a second line with where the PR merges (head → base) and its own controls.
+    const sub = this.single ? null : h('div', { class: 'bm-row-sub' })
     const open = this.single || this.expanded.has(row.key)
     const editor = open ? this.editorEl(row) : null
-    const el = h('div', { class: 'bm-row', role: this.single ? null : 'listitem' }, head, editor)
-    this.rowEls.set(row.key, { el, head, editor })
+    const el = h('div', { class: 'bm-row', role: this.single ? null : 'listitem' }, head, sub, editor)
+    this.rowEls.set(row.key, { el, head, sub, editor })
     this.paintRow(row)
     return el
   }
@@ -1500,13 +1503,14 @@ class BatchMergeDialog {
       h('span', { class: 'bm-state' }, this.statusIcon(row)),
       repoChip(batchPrSlug(row.pr)),
       h('span', { class: 'bh-num mono' }, `#${row.pr.number}`),
-      h(
-        'div',
-        { class: 'bm-text' },
-        h('div', { class: 'bm-row-title ellipsis', title: row.summary.title }, row.summary.title),
-        h('div', { class: 'bm-badges' }, pr.checks.state === 'none' ? null : checksBadge(pr.checks), ...row.warnings.map(warningBadge), status),
-        draftNote(row)
-      ),
+      h('div', { class: 'bm-row-title ellipsis', title: row.summary.title }, row.summary.title),
+      h('div', { class: 'bm-badges' }, pr.checks.state === 'none' ? null : checksBadge(pr.checks), ...row.warnings.map(warningBadge), status)
+    )
+    if (!parts.sub) return
+    const line = h(
+      'div',
+      { class: 'bm-row-line' },
+      branchFlow(row.summary.headRefName, row.summary.baseRefName),
       h(
         'div',
         { class: 'bm-row-controls' },
@@ -1533,6 +1537,7 @@ class BatchMergeDialog {
         )
       )
     )
+    replace(parts.sub, line, draftNote(row))
     if (parts.editor) {
       parts.editor.hidden = method === 'rebase'
       for (const field of parts.editor.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) field.disabled = locked

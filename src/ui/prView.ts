@@ -129,6 +129,18 @@ export function stateIcon(pr: { state: string; isDraft: boolean }, size = 16): H
   return h('span', { class: `state-icon ${cls}`, title: label }, icon(name, size))
 }
 
+/** Where a merge goes: `head → base` as two branch pills, the target one stronger. Long names end
+ *  in an ellipsis; the tooltip spells out the whole direction. */
+export function branchFlow(head: string, base: string): HTMLElement {
+  return h(
+    'span',
+    { class: 'branch-flow', title: t('merge.flowTitle', { head, base }) },
+    h('span', { class: 'branch bf-head' }, head),
+    h('span', { class: 'bf-arrow' }, '→'),
+    h('span', { class: 'branch bf-base' }, base)
+  )
+}
+
 export function checksBadge(checks: ChecksSummary, onClick?: () => void): HTMLElement | null {
   if (checks.state === 'none') return null
   const tone = checks.state === 'success' ? 'tone-success' : checks.state === 'failure' ? 'tone-failure' : 'tone-pending'
@@ -1510,6 +1522,7 @@ export class PrView {
       'div',
       { class: 'pop merge-pop' },
       h('h4', null, MERGE_LABELS[f.method]),
+      h('div', { class: 'merge-flow' }, branchFlow(pr.headRefName, pr.baseRefName)),
       h(
         'div',
         { class: 'small muted', style: 'margin-bottom:10px' },

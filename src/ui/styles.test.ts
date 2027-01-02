@@ -25,3 +25,15 @@ test('the steps list scrolls on its own and never squeezes its rows', () => {
 test('other capped flex-column lists keep their children at full height', () => {
   for (const sel of ['.ap-list > *', '.bsw-list > *']) assert.match(rule(sel), /flex: none/)
 })
+
+test('the merge direction (head → base) ellipsizes long branch names and keeps its arrow', () => {
+  assert.match(rule('.branch'), /text-overflow: ellipsis/)
+  assert.match(rule('.branch-flow'), /min-width: 0/)
+  assert.match(rule('.branch-flow .branch'), /min-width: \d+px/)
+  assert.match(rule('.branch-flow .bf-arrow'), /flex: none/)
+  assert.match(rule('.branch-flow .bf-base'), /font-weight: 600/)
+  // Batch rows: the title takes the first line's spare room; the controls stay on the second line.
+  assert.match(rule('.bm-row-title'), /flex: 1 1 auto/)
+  assert.match(rule('.bm-row-line'), /display: flex/)
+  assert.match(rule('.bm-row-controls'), /flex: none/)
+})

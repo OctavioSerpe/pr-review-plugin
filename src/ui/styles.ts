@@ -431,6 +431,13 @@ a { color: var(--primary); }
 .branch-btn:hover .branch-copy, .branch-btn:focus-visible .branch-copy { opacity: 1; color: var(--fg); }
 .branch-btn:focus-visible { outline: none; border-color: var(--muted-fg); }
 .branch-btn.copied .branch-copy { opacity: 1; color: var(--green); }
+/* Where a merge goes: head → base, the target pill stronger so develop / main / a stacked branch reads at a glance. */
+.branch-flow { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; line-height: 18px; }
+.branch-flow .branch { min-width: 36px; border: 1px solid transparent; line-height: 16px; }
+.branch-flow .bf-head { flex: 0 1 auto; color: var(--muted-fg); border-color: var(--line); }
+.branch-flow .bf-base { flex: none; max-width: 50%; color: var(--fg); font-weight: 600; background: color-mix(in srgb, var(--primary) 11%, var(--bg)); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
+.branch-flow .bf-arrow { flex: none; color: var(--muted-fg); font-size: 12px; }
+.merge-flow { display: flex; min-width: 0; margin: 0 0 8px; }
 .sha { font-family: var(--mono); font-size: 11px; color: var(--muted-fg); background: var(--surface-2); border-radius: 5px; padding: 1px 6px; border: 0; cursor: pointer; flex: none; }
 button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .label-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 11.5px; color: var(--muted-fg); }
@@ -1347,7 +1354,7 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bh-merge-all .pop { width: 300px; }
 .bh-merge { color: var(--merge); border-color: color-mix(in srgb, var(--merge) 35%, transparent); background: color-mix(in srgb, var(--merge) 9%, var(--bg)); margin-right: 3px; }
 .bh-merge:hover:not(:disabled) { background: color-mix(in srgb, var(--merge) 16%, var(--bg)); }
-.bm { position: fixed; inset: 0; margin: auto; width: 780px; max-width: calc(100% - 2rem); height: fit-content; max-height: calc(100% - 2rem); padding: 0; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg); color: var(--fg); box-shadow: 0 20px 60px rgba(0, 0, 0, .28); animation: pop-in .12s ease-out; overflow: hidden; }
+.bm { position: fixed; inset: 0; margin: auto; width: 860px; max-width: calc(100% - 2rem); height: fit-content; max-height: calc(100% - 2rem); padding: 0; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg); color: var(--fg); box-shadow: 0 20px 60px rgba(0, 0, 0, .28); animation: pop-in .12s ease-out; overflow: hidden; }
 .bm[open] { display: flex; flex-direction: column; }
 .bm.bm-single { width: 500px; }
 .bm::backdrop { background: rgba(0, 0, 0, .5); }
@@ -1367,22 +1374,28 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .bm-one .bm-row { border: 0; padding: 0; background: none; }
 .bm-row.on { background: color-mix(in srgb, var(--merge) 4%, var(--bg)); }
 .bm-row.merging, .bm-row.waiting { background: var(--surface); }
-.bm-draft-note { margin-top: 2px; padding: 3px 8px; font-size: 11.5px; align-self: flex-start; }
+.bm-draft-note { margin-top: 5px; padding: 3px 8px; font-size: 11.5px; width: fit-content; }
 .bm-row:not(.on) .bm-draft-note { display: none; }
-.bm-one .bm-row .bm-draft-note { display: flex; flex-basis: 100%; margin-top: 4px; }
+.bm-one .bm-row .bm-draft-note { display: flex; flex-basis: 100%; width: auto; margin-top: 4px; }
 .bm-row.merged { background: color-mix(in srgb, var(--purple) 6%, var(--bg)); }
 .bm-row.error { background: color-mix(in srgb, var(--red) 5%, var(--bg)); }
-.bm-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bm-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; }
 .bm-one .bm-row-head { flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .bm-check { margin: 0; accent-color: var(--merge); flex: none; width: 14px; height: 14px; cursor: pointer; }
 .bm-state { display: inline-flex; width: 16px; justify-content: center; flex: none; }
 .bm-row-head > .repo-chip { max-width: 110px; }
 .bm-row-head > .bh-num { width: auto; }
-.bm-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.bm-row-title { font-weight: 520; font-size: 12.5px; }
-.bm-badges { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+/* A batch row is two lines: tick, state, repo, #, title and badges; then (under the repo) head → base and the row's controls. */
+.bm-row-title { flex: 1 1 auto; min-width: 80px; font-weight: 520; font-size: 12.5px; }
+.bm-badges { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: none; max-width: 55%; min-width: 0; }
+.bm-badges > * { flex: none; }
+.bm-badges > .bm-status { flex: 0 1 auto; }
+.bm-row-sub { margin: 4px 0 0 46px; min-width: 0; }
+.bm-row-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.bm-row-line > .branch-flow { flex: 0 1 auto; }
+.bm-flow { display: flex; min-width: 0; margin-top: 7px; }
 .bm-status { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 500; min-width: 0; max-width: 100%; }
-.bm-row-controls { display: flex; align-items: center; gap: 6px; flex: none; }
+.bm-row-controls { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .bm-method { width: auto; max-width: 170px; height: 24px; font-size: 11.5px; }
 .bm-row-del { font-size: 11.5px; white-space: nowrap; flex-wrap: nowrap; }
 .bm-editor { margin: 6px 0 4px 46px; }
